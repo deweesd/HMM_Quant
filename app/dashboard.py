@@ -32,11 +32,19 @@ import yfinance as yf
 from strategy.signals  import get_ticker_data, CONFIRM_COLS, CONFIRM_LABELS
 from pipeline.download import TICKERS, TICKER_LABELS
 from models.hmm        import N_STATES
-from strategy.backtest import run_backtest
+from strategy.backtest import run_backtest, LEVERAGE
 from strategy.exits   import build_exit_thresholds, RECOMMENDED_LADDER  # noqa: F401
 from strategy.explain import get_scenario, get_historical_replay
-from app.css import DASHBOARD_CSS, LIGHT_MODE_CSS
-from pipeline.cache     import read_cache, write_cache, get_last_refreshed
+from app.css     import DASHBOARD_CSS, LIGHT_MODE_CSS
+from app.charts  import (
+    REGIME_FILL,        # noqa: F401  — re-exported for callers/tests
+    build_candlestick,
+    build_equity_chart,
+    get_regime_spans,   # noqa: F401
+    style_summary,
+)
+from app.metrics import compute_risk_metrics, compute_sr_ranking
+from pipeline.cache     import read_cache, write_cache, get_last_refreshed, cache_status
 from pipeline.scheduler import create_scheduler
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -193,14 +201,32 @@ def load_backtest(ticker: str, period: str, n_states: int,
     return run_backtest(result["df"], position_mode=position_mode)
 
 
+def _ladder_key(ladder: list) -> tuple:
+    """Hashable cache key for a custom exit ladder (st.cache_data needs one)."""
+    if not ladder:
+        return ()
+    return tuple((t["gain_pct"], t["sell_fraction"]) for t in ladder)
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def load_scenario(ticker: str, period: str, n_states: int,
-                  position_usd: float) -> dict:
-    """Compute scenario for current signal bar (cached 1 hour)."""
+                  position_usd: float, position_mode: str = "recommended",
+                  ladder_key: tuple = ()) -> dict:
+    """
+    Compute the forward-looking scenario for the latest bar (cached 1 hour).
+
+    `ladder_key` only exists to key the cache; the ladder itself is rebuilt from
+    it so a custom sidebar ladder produces a distinct cache entry.
+    """
     result = load_ticker(ticker, period, n_states)
-    return get_scenario(
-        result["df"], ticker, position_usd, RECOMMENDED_LADDER
-    )
+
+    if position_mode == "user_defined" and ladder_key:
+        ladder = [{"gain_pct": g, "sell_fraction": f} for g, f in ladder_key]
+        ladder = build_exit_thresholds("user_defined", ladder)
+    else:
+        ladder = RECOMMENDED_LADDER
+
+    return get_scenario(result["df"], ticker, position_usd, ladder)
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -246,315 +272,6 @@ def fetch_circ_supply(ticker: str) -> str:
     except Exception:
         return "N/A"
 
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# HELPER: Regime colour spans for candlestick background
-# ══════════════════════════════════════════════════════════════════════════════
-
-REGIME_FILL = {
-    "Bull":    "rgba(0,201,106,0.10)",
-    "Bear":    "rgba(224,53,53,0.13)",
-    "Neutral": "rgba(150,150,150,0.06)",
-}
-
-def get_regime_spans(df: pd.DataFrame) -> list:
-    """
-    Consolidate consecutive same-regime bars into (start, end, regime) tuples.
-    With 17k bars this produces ~500-2000 spans rather than 17k shapes,
-    which keeps the plotly chart responsive.
-    """
-    if df.empty:
-        return []
-    spans  = []
-    regime = df["Regime"].iloc[0]
-    start  = df.index[0]
-    for ts, r in zip(df.index[1:], df["Regime"].iloc[1:]):
-        if r != regime:
-            spans.append({"start": start, "end": ts, "regime": regime})
-            regime = r
-            start  = ts
-    spans.append({"start": start, "end": df.index[-1], "regime": regime})
-    return spans
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# HELPER: Main candlestick chart
-# ══════════════════════════════════════════════════════════════════════════════
-
-def build_candlestick(df_plot: pd.DataFrame, ticker: str) -> go.Figure:
-    """
-    2-row plotly chart:
-      Row 1 (75%): Candlestick + EMA20 + EMA200 + BUY/SELL markers + regime background
-      Row 2 (25%): Volume bars coloured by up/down candle
-
-    Default view: last 90 calendar days. Full history available via rangeslider.
-    BUY  markers: green ▲ at signal transition to LONG (with exit-target hover)
-    SELL markers: red   ▼ at Bear regime flip while previously LONG
-
-    NOTE: We use fig.add_shape(row=1) for regime bands rather than
-    fig.add_vrect() because vrect ignores the row= parameter and
-    bleeds onto the volume subplot.
-    """
-    spans = get_regime_spans(df_plot)
-
-    fig = make_subplots(
-        rows             = 2,
-        cols             = 1,
-        shared_xaxes     = True,
-        row_heights      = [0.75, 0.25],
-        vertical_spacing = 0.02,
-        subplot_titles   = ("", ""),
-    )
-
-    # ── Regime background (row 1 only) ────────────────────────────────────────
-    for span in spans:
-        fig.add_shape(
-            type      = "rect",
-            xref      = "x",
-            yref      = "y domain",
-            x0        = span["start"],
-            x1        = span["end"],
-            y0        = 0,
-            y1        = 1,
-            fillcolor = REGIME_FILL.get(span["regime"], REGIME_FILL["Neutral"]),
-            line_width = 0,
-            layer     = "below",
-            row=1, col=1,
-        )
-
-    # ── Candlestick ───────────────────────────────────────────────────────────
-    fig.add_trace(go.Candlestick(
-        x      = df_plot.index,
-        open   = df_plot["Open"],
-        high   = df_plot["High"],
-        low    = df_plot["Low"],
-        close  = df_plot["Close"],
-        name   = "Price",
-        increasing_line_color = "#26a69a",
-        decreasing_line_color = "#ef5350",
-        whiskerwidth = 0.3,
-    ), row=1, col=1)
-
-    # ── EMA20 & EMA200 ────────────────────────────────────────────────────────
-    fig.add_trace(go.Scatter(
-        x    = df_plot.index,
-        y    = df_plot["EMA20"],
-        mode = "lines",
-        name = "EMA 20",
-        line = dict(color="#f5a623", width=1.2, dash="dot"),
-    ), row=1, col=1)
-
-    fig.add_trace(go.Scatter(
-        x    = df_plot.index,
-        y    = df_plot["EMA200"],
-        mode = "lines",
-        name = "EMA 200",
-        line = dict(color="#7b68ee", width=1.5),
-    ), row=1, col=1)
-
-    # ── BUY markers ───────────────────────────────────────────────────────────
-    if "Signal" in df_plot.columns:
-        buy_mask = (df_plot["Signal"] == "LONG") & (df_plot["Signal"].shift(1) != "LONG")
-        df_buy   = df_plot[buy_mask]
-        if not df_buy.empty:
-            custom_buy = []
-            for _, row in df_buy.iterrows():
-                ep      = row["Close"]
-                targets = "<br>".join(
-                    f"  +{t['gain_pct']}% → ${ep * (1 + t['gain_pct'] / 100):,.0f}"
-                    f" (sell {int(t['sell_fraction'] * 100)}%)"
-                    for t in RECOMMENDED_LADDER
-                )
-                custom_buy.append(
-                    f"Entry: ${ep:,.2f}<br>Exit targets:<br>{targets}"
-                    f"<br>Stop loss: ${ep * 0.95:,.2f} (−5% trailing)"
-                )
-            fig.add_trace(go.Scatter(
-                x             = df_buy.index,
-                y             = df_buy["Low"] * 0.995,
-                mode          = "markers",
-                name          = "BUY",
-                marker        = dict(
-                    symbol = "triangle-up",
-                    size   = 10,
-                    color  = "#00c96a",
-                    line   = dict(color="#00c96a", width=1),
-                ),
-                customdata    = custom_buy,
-                hovertemplate = "<b>🟢 BUY SIGNAL</b><br>%{customdata}<extra></extra>",
-                showlegend    = False,
-            ), row=1, col=1)
-
-    # ── SELL markers ──────────────────────────────────────────────────────────
-    # Track "in a long run" with a forward pass so σ-gated NEUTRAL bars between
-    # a BUY and a Bear flip don't break the exit detection (C4 fix).
-    if "Regime" in df_plot.columns and "Signal" in df_plot.columns:
-        _in_long = False
-        _in_long_list = []
-        _vol_gated = df_plot.get("Vol_Gated", pd.Series(False, index=df_plot.index))
-        for _sig, _reg in zip(df_plot["Signal"], df_plot["Regime"]):
-            if _sig == "LONG":
-                _in_long = True
-            elif _reg == "Bear":
-                _in_long = False
-            _in_long_list.append(_in_long)
-        _in_long_s = pd.Series(_in_long_list, index=df_plot.index)
-
-        sell_mask = (
-            (df_plot["Regime"] == "Bear") &
-            (df_plot["Regime"].shift(1) != "Bear") &
-            _in_long_s.shift(1).fillna(False)
-        )
-        df_sell = df_plot[sell_mask]
-        if not df_sell.empty:
-            custom_sell = [
-                f"Exit price: ${row['Close']:,.2f}"
-                for _, row in df_sell.iterrows()
-            ]
-            fig.add_trace(go.Scatter(
-                x             = df_sell.index,
-                y             = df_sell["High"] * 1.005,
-                mode          = "markers",
-                name          = "SELL",
-                marker        = dict(
-                    symbol = "triangle-down",
-                    size   = 10,
-                    color  = "#ef4444",
-                    line   = dict(color="#ef4444", width=1),
-                ),
-                customdata    = custom_sell,
-                hovertemplate = "<b>🔴 EXIT — Bear Regime</b><br>%{customdata}<extra></extra>",
-                showlegend    = False,
-            ), row=1, col=1)
-
-    # ── Volume bars ───────────────────────────────────────────────────────────
-    vol_colors = [
-        "#26a69a" if c >= o else "#ef5350"
-        for o, c in zip(df_plot["Open"], df_plot["Close"])
-    ]
-    fig.add_trace(go.Bar(
-        x            = df_plot.index,
-        y            = df_plot["Volume"],
-        name         = "Volume",
-        marker_color = vol_colors,
-        opacity      = 0.7,
-        showlegend   = False,
-    ), row=2, col=1)
-
-    # ── 90-day default range (floor: first available bar) ────────────────────
-    range_end   = df_plot.index[-1]
-    range_start = max(df_plot.index[0], range_end - pd.Timedelta(days=90))
-
-    # ── Layout ────────────────────────────────────────────────────────────────
-    label = TICKER_LABELS.get(ticker, ticker)
-    fig.update_layout(
-        xaxis_rangeslider_visible   = True,
-        xaxis_rangeslider_thickness = 0.04,
-        height        = 580,
-        paper_bgcolor = "rgba(0,0,0,0)",
-        plot_bgcolor  = "rgba(0,0,0,0)",
-        font          = dict(color="#e0e0e0"),
-        legend        = dict(
-            orientation = "h",
-            yanchor     = "bottom",
-            y           = 1.02,
-            xanchor     = "left",
-            x           = 0,
-            font        = dict(size=10),
-        ),
-        margin = dict(l=10, r=10, t=50, b=10),
-        xaxis  = dict(range=[range_start, range_end]),
-    )
-    fig.update_xaxes(
-        showgrid       = True,
-        gridcolor      = "#222",
-        gridwidth      = 0.5,
-        showspikes     = True,
-        spikecolor     = "#555",
-        spikethickness = 1,
-    )
-    fig.update_yaxes(showgrid=True,  gridcolor="#222", gridwidth=0.5, row=1, col=1)
-    fig.update_yaxes(showgrid=False, row=2, col=1)
-
-    # ── Regime legend annotations ─────────────────────────────────────────────
-    for regime, color in [("Bull", "#00c96a"), ("Bear", "#e03535"), ("Neutral", "#888")]:
-        fig.add_annotation(
-            text      = f"■ {regime}",
-            xref      = "paper",
-            yref      = "paper",
-            x         = {"Bull": 0.70, "Bear": 0.80, "Neutral": 0.90}[regime],
-            y         = 1.04,
-            showarrow = False,
-            font      = dict(color=color, size=11),
-        )
-
-    return fig
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# HELPER: Equity curve chart
-# ══════════════════════════════════════════════════════════════════════════════
-
-def build_equity_chart(equity: pd.Series, bh: pd.Series, ticker: str) -> go.Figure:
-    label = TICKER_LABELS.get(ticker, ticker)
-    fig   = go.Figure()
-
-    fig.add_trace(go.Scatter(
-        x    = equity.index,
-        y    = equity.values,
-        mode = "lines",
-        name = "Strategy",
-        line = dict(color="#00c96a", width=2),
-        fill = "tozeroy",
-        fillcolor = "rgba(0,201,106,0.06)",
-    ))
-    fig.add_trace(go.Scatter(
-        x    = bh.index,
-        y    = bh.values,
-        mode = "lines",
-        name = f"Buy & Hold {label}",
-        line = dict(color="#7b68ee", width=1.5, dash="dash"),
-    ))
-    fig.update_layout(
-        title        = "Portfolio Equity vs Buy & Hold",
-        height       = 380,
-        paper_bgcolor = "rgba(0,0,0,0)",
-        plot_bgcolor  = "rgba(0,0,0,0)",
-        font          = dict(color="#e0e0e0"),
-        yaxis_title   = "Portfolio Value ($)",
-        xaxis_title   = "Date",
-        legend        = dict(x=0.01, y=0.99),
-        margin        = dict(l=10, r=10, t=40, b=10),
-    )
-    fig.update_xaxes(showgrid=True, gridcolor="#222")
-    fig.update_yaxes(showgrid=True, gridcolor="#222")
-    return fig
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# HELPER: Regime summary table styling
-# ══════════════════════════════════════════════════════════════════════════════
-
-def style_summary(df: pd.DataFrame):
-    def row_color(row):
-        base = "background-color:#141420; color:#e0e0e0;"
-        if row["Label"] == "Bull":
-            return [base + "color:#00c96a;"] + [base] * (len(row) - 1)
-        if row["Label"] == "Bear":
-            return [base + "color:#e03535;"] + [base] * (len(row) - 1)
-        return [base] * len(row)
-
-    return (
-        df.style
-        .apply(row_color, axis=1)
-        .format({
-            "Mean_Return": "{:.5f}",
-            "Volatility":  "{:.5f}",
-            "Avg_Range":   "{:.5f}",
-        })
-        .set_properties(**{"font-size": "12px"})
-    )
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -759,6 +476,80 @@ def render_conf_panel(latest) -> None:
 """, unsafe_allow_html=True)
 
 
+def render_scenario_panel(sc: dict, ticker: str, position_usd: float) -> None:
+    """
+    Render the forward-looking Scenario Calculator for the current bar.
+
+    Shows where the exit ladder would trigger if a position were opened at the
+    latest close, what each tier realises, and where the trailing stop sits.
+    """
+    label      = TICKER_LABELS.get(ticker, ticker)
+    signal     = sc["signal"]
+    sig_cls    = {"LONG": "pos", "SHORT": "neg"}.get(signal, "acc")
+    conf_pct   = sc["hmm_confidence"] * 100
+    regime_cls = {"Bull": "pos", "Bear": "neg"}.get(sc["regime"], "acc")
+
+    ladder_rows = "".join(
+        f"""
+<tr>
+  <td class="hmm-ladder-tier">{step["label"]}</td>
+  <td class="hmm-ladder-price">${step["trigger_price"]:,.2f}</td>
+  <td class="hmm-ladder-realised">${step["usd_realised"]:,.2f}</td>
+  <td>${step["usd_remaining"]:,.2f}</td>
+</tr>"""
+        for step in sc["exit_schedule"]
+    )
+
+    st.markdown(f"""
+<div class="hmm-scenario-card">
+  <div class="hmm-scenario-head">
+    <div class="hmm-scenario-title">Scenario Calculator — {label}/USD</div>
+    <div class="hmm-scenario-sub">
+      Hypothetical ${position_usd:,.0f} position entered at the latest close
+    </div>
+  </div>
+  <div class="hmm-scenario-stats">
+    <div class="hmm-scenario-stat">
+      <div class="hmm-scenario-lbl">Entry Reference</div>
+      <div class="hmm-scenario-val acc">${sc["entry_price"]:,.2f}</div>
+      <div class="hmm-scenario-ctx">Signal: {signal}</div>
+    </div>
+    <div class="hmm-scenario-stat">
+      <div class="hmm-scenario-lbl">Regime</div>
+      <div class="hmm-scenario-val {regime_cls}">{sc["regime"]}</div>
+      <div class="hmm-scenario-ctx">{sc["regime_bars"]} bars · {conf_pct:.0f}% model confidence</div>
+    </div>
+    <div class="hmm-scenario-stat">
+      <div class="hmm-scenario-lbl">Risk / Reward</div>
+      <div class="hmm-scenario-val {sig_cls}">{sc["risk_reward_ratio"]:.2f}×</div>
+      <div class="hmm-scenario-ctx">Ladder upside vs trailing stop</div>
+    </div>
+    <div class="hmm-scenario-stat">
+      <div class="hmm-scenario-lbl">Avg Trade Length</div>
+      <div class="hmm-scenario-val">{sc["avg_trade_duration_h"]:.0f}h</div>
+      <div class="hmm-scenario-ctx">Historical mean, this ticker</div>
+    </div>
+  </div>
+  <div class="hmm-ladder-scroll">
+    <table class="hmm-ladder-table">
+      <thead>
+        <tr><th>Exit Tier</th><th>Trigger Price</th><th>Realised</th><th>Still Open</th></tr>
+      </thead>
+      <tbody>{ladder_rows}</tbody>
+    </table>
+  </div>
+  <div class="hmm-scenario-stop">
+    Trailing stop at ${sc["trailing_stop_price"]:,.2f}
+    &nbsp;·&nbsp; max loss ${abs(sc["trailing_stop_loss"]):,.2f} at {LEVERAGE}× leverage
+  </div>
+  <div class="hmm-scenario-note">
+    Illustrative only — assumes every tier fills at its trigger price, with no
+    fees or slippage. Not a recommendation to trade.
+  </div>
+</div>
+""", unsafe_allow_html=True)
+
+
 def render_metrics_snapshot(m: dict, ticker: str) -> None:
     """Render the 6-cell backtest metrics grid card."""
     label      = TICKER_LABELS.get(ticker, ticker)
@@ -806,60 +597,6 @@ def render_metrics_snapshot(m: dict, ticker: str) -> None:
   </div>
 </div>
 """, unsafe_allow_html=True)
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# HELPER: Risk metrics (σ, Sharpe, t-stat)
-# ══════════════════════════════════════════════════════════════════════════════
-
-def compute_risk_metrics(df: pd.DataFrame) -> dict:
-    """Compute σ, Sharpe, t-stat, and risk rating for the Risk Panel."""
-    sigma   = float(df["Volatility"].iloc[-1])
-    returns = df["Returns"].dropna()
-    n       = len(returns)
-    sharpe  = (
-        float(returns.mean() / returns.std() * np.sqrt(8760))
-        if returns.std() > 0 else 0.0
-    )
-    t_stat = sharpe * np.sqrt(n)
-    sig    = t_stat > 1.96
-
-    if sigma > 8:
-        rating, rating_cls = "High Vol Risk", "bear"
-    elif sharpe >= 1.5 and sigma <= 4:
-        rating, rating_cls = "Low Risk", "bull"
-    elif sharpe >= 0.5:
-        rating, rating_cls = "Moderate", "neut"
-    else:
-        rating, rating_cls = "Weak Signal", "neut"
-
-    return dict(
-        sigma=sigma, sharpe=sharpe, t_stat=t_stat,
-        sig=sig, rating=rating, rating_cls=rating_cls, n=n,
-    )
-
-
-def compute_sr_ranking(all_data: dict) -> list:
-    """Return list of ticker dicts sorted by Sharpe descending.
-
-    Guards against cached DataFrames that pre-date the Vol_Gated column.
-    """
-    rows = []
-    for t, res in all_data.items():
-        d = res["df"]
-        # C3: Vol_Gated may be absent in cached data from before this deploy
-        if "Vol_Gated" not in d.columns:
-            from strategy.signals import score_signals  # re-score in-place
-            d = score_signals(d)
-        rm     = compute_risk_metrics(d)
-        signal = str(d["Signal"].iloc[-1])
-        gated  = bool(d["Vol_Gated"].iloc[-1])
-        rows.append(dict(
-            ticker=t, label=TICKER_LABELS[t],
-            sharpe=rm["sharpe"], sigma=rm["sigma"],
-            signal=signal, gated=gated,
-        ))
-    return sorted(rows, key=lambda r: r["sharpe"], reverse=True)
 
 
 def render_risk_panel(df: pd.DataFrame, all_data: dict, ticker: str) -> None:
@@ -943,7 +680,7 @@ def render_risk_panel(df: pd.DataFrame, all_data: dict, ticker: str) -> None:
       <div class="hmm-risk-metric-lbl">t-statistic</div>
       <div class="hmm-risk-metric-val acc">{rm["t_stat"]:.2f}</div>
       <div class="hmm-risk-metric-sub">
-        SR × √N = SR × √{rm["n"]}<br>
+        mean ÷ σ × √N over {rm["n"]:,} bars<br>
         {sig_text}
       </div>
     </div>
@@ -954,7 +691,7 @@ def render_risk_panel(df: pd.DataFrame, all_data: dict, ticker: str) -> None:
     <table class="hmm-ranking-table">
       <thead>
         <tr>
-          <th>#</th><th>Asset</th><th>Sharpe <span class="hmm-tip" title="Sharpe Ratio: annualized risk-adjusted return (mean ÷ std dev × √8760). ≥1.5 = strong · ≥0.5 = moderate · &lt;0.5 = weak">ⓘ</span></th><th>σ</th><th>Signal</th>
+          <th>#</th><th>Asset</th><th>Sharpe <span class="hmm-tip" title="Sharpe Ratio: annualised risk-adjusted return (mean ÷ std dev × √bars-per-year, inferred from the actual bar spacing). ≥1.5 = strong · ≥0.5 = moderate · &lt;0.5 = weak">ⓘ</span></th><th>σ</th><th>Signal</th>
         </tr>
       </thead>
       <tbody>{''.join(rank_rows)}</tbody>
@@ -1047,6 +784,23 @@ if last_refreshed:
     _local_dt = last_refreshed.astimezone(_user_tz)
     st.caption(f"Data as of {_local_dt.strftime('%H:%M %Z')} ({_local_dt.strftime('%Y-%m-%d')})")
 
+# ── Cache health — say so rather than silently recomputing every cold start ───
+_cache = cache_status()
+if not _cache["writable"]:
+    st.markdown(
+        f'<div class="hmm-cache-warn">Disk cache unavailable at '
+        f'<code>{_cache["dir"]}</code> — every page load recomputes the full '
+        f'pipeline (~30-60s). {_cache["last_error"] or ""}</div>',
+        unsafe_allow_html=True,
+    )
+elif not _cache["persistent"]:
+    st.markdown(
+        '<div class="hmm-cache-warn">Cache is on ephemeral temp storage — it '
+        'will be lost on restart. Mount a persistent volume and point '
+        '<code>CACHE_DIR</code> at it for warm restarts.</div>',
+        unsafe_allow_html=True,
+    )
+
 # ─────────────────────────────────────────────────────────────────────────────
 # TAB 1 — DASHBOARD
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1093,6 +847,18 @@ if _active_tab == "live":
 """, unsafe_allow_html=True)
         st.plotly_chart(chart, use_container_width=True, key="main_chart")
         render_conf_panel(latest)
+
+    # ── Scenario Calculator ───────────────────────────────────────────────────
+    if selected_ticker in all_data:
+        _section_label("Scenario Calculator")
+        try:
+            scenario = load_scenario(
+                selected_ticker, period, n_states, float(position_usd),
+                position_mode, _ladder_key(user_exit_ladder),
+            )
+            render_scenario_panel(scenario, selected_ticker, float(position_usd))
+        except Exception as e:
+            st.warning(f"Scenario unavailable: {e}")
 
     # ── Backtest Snapshot ─────────────────────────────────────────────────────
     _section_label("Backtest Snapshot")

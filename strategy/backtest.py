@@ -11,8 +11,15 @@ Strategy Rules
   Exit conditions  : (1) Regime flips to 'Bear'  (immediate full close)
                      (2) Trailing stop: price drops 5% below peak since entry
                      (3) Partial exits: multi-tier profit-taking ladder
-  Cooldown         : 72 hours after ANY exit
+  Cooldown         : 72 hours of wall-clock time after ANY exit
   Position sizing  : 100% of current equity per trade
+
+Wall-clock vs. bar count
+────────────────────────
+The bar index is irregular (yfinance serves ~12 hourly bars/day for crypto, not
+24), so cooldown and trade duration are measured against timestamps rather than
+bar counts, and the Sharpe annualisation factor is inferred from the index via
+pipeline.timegrid instead of assuming 8760 bars/year.
 
 Equity Formula (partial-exit aware)
 ────────────────────────────────────
@@ -31,6 +38,7 @@ Public API
 import numpy  as np
 import pandas as pd
 
+from pipeline.timegrid import annualisation_factor
 from strategy.exits import (
     build_exit_thresholds,
     check_trailing_stop,
@@ -41,7 +49,12 @@ from strategy.exits import (
 # ── Strategy constants ────────────────────────────────────────────────────────
 INITIAL_CAPITAL = 20_000.0
 LEVERAGE        = 1.5
-COOLDOWN_BARS   = 72
+COOLDOWN_HOURS  = 72.0
+
+
+def _hours_between(start, end) -> float:
+    """Wall-clock hours between two index timestamps."""
+    return float((end - start).total_seconds() / 3600.0)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -99,7 +112,7 @@ def run_backtest(
     in_position            = False
     entry_price            = 0.0
     entry_bar              = -1
-    last_exit_bar          = -(COOLDOWN_BARS + 1)
+    last_exit_time         = None          # None → no exit yet, cooldown inactive
     peak_price             = 0.0
     position_fraction      = 1.0
     tiers_fired            = set()
@@ -146,12 +159,12 @@ def run_backtest(
                 peak_price=peak_price,
                 regime_at_entry=regime_at_entry,
                 confirmations_at_entry=confirmations_at_entry,
-                duration_bars=i - entry_bar,
+                duration_hours=_hours_between(index[entry_bar], index[i]),
                 exit_reason="Bear Regime",
             ))
             in_position = False;  entry_price = 0.0;  peak_price = 0.0
             position_fraction = 1.0;  tiers_fired = set();  equity_at_entry = 0.0
-            entry_bar = -1;  last_exit_bar = i;  regime_at_entry = ""
+            entry_bar = -1;  last_exit_time = index[i];  regime_at_entry = ""
             continue
 
         # ── 4. Trailing stop ──────────────────────────────────────────────────
@@ -168,12 +181,12 @@ def run_backtest(
                 peak_price=peak_price,
                 regime_at_entry=regime_at_entry,
                 confirmations_at_entry=confirmations_at_entry,
-                duration_bars=i - entry_bar,
+                duration_hours=_hours_between(index[entry_bar], index[i]),
                 exit_reason="Trailing Stop",
             ))
             in_position = False;  entry_price = 0.0;  peak_price = 0.0
             position_fraction = 1.0;  tiers_fired = set();  equity_at_entry = 0.0
-            entry_bar = -1;  last_exit_bar = i;  regime_at_entry = ""
+            entry_bar = -1;  last_exit_time = index[i];  regime_at_entry = ""
             continue
 
         # ── 5. Partial exits ──────────────────────────────────────────────────
@@ -196,12 +209,15 @@ def run_backtest(
                     peak_price=peak_price,
                     regime_at_entry=regime_at_entry,
                     confirmations_at_entry=confirmations_at_entry,
-                    duration_bars=i - entry_bar,
+                    duration_hours=_hours_between(index[entry_bar], index[i]),
                     exit_reason=action["label"],
                 ))
 
         # ── 6. Entry ──────────────────────────────────────────────────────────
-        cooldown_ok = (i - last_exit_bar) >= COOLDOWN_BARS
+        cooldown_ok = (
+            last_exit_time is None
+            or _hours_between(last_exit_time, index[i]) >= COOLDOWN_HOURS
+        )
         if not in_position and signal == "LONG" and cooldown_ok:
             in_position            = True
             entry_price            = price
@@ -228,7 +244,7 @@ def run_backtest(
             peak_price=peak_price,
             regime_at_entry=regime_at_entry,
             confirmations_at_entry=confirmations_at_entry,
-            duration_bars=(n - 1) - entry_bar,
+            duration_hours=_hours_between(index[entry_bar], index[-1]),
             exit_reason="End of Data",
         ))
 
@@ -259,7 +275,7 @@ def _make_trade(
     peak_price: float,
     regime_at_entry: str,
     confirmations_at_entry: int,
-    duration_bars: int,
+    duration_hours: float,
     exit_reason: str,
 ) -> dict:
     """Package a single trade exit (partial or full) as a dict for the trade log."""
@@ -280,7 +296,7 @@ def _make_trade(
         "Peak Price":              round(float(peak_price), 4),
         "Regime at Entry":         regime_at_entry,
         "Confirmations at Entry":  int(confirmations_at_entry),
-        "Duration (h)":            int(duration_bars),
+        "Duration (h)":            int(round(duration_hours)),
         "Exit Reason":             exit_reason,
     }
 
@@ -316,10 +332,12 @@ def _compute_metrics(
     drawdown_pct = ((equity_curve - rolling_max) / rolling_max) * 100.0
     max_drawdown = float(drawdown_pct.min())
 
-    hourly_rets = equity_curve.pct_change().dropna()
+    # Annualise using the index's actual bar spacing — the series is irregular,
+    # so a hardcoded sqrt(8760) would overstate Sharpe by ~1.4x on real data.
+    bar_rets = equity_curve.pct_change().dropna()
     sharpe = (
-        float(hourly_rets.mean() / hourly_rets.std() * np.sqrt(8760))
-        if hourly_rets.std() > 0 else 0.0
+        float(bar_rets.mean() / bar_rets.std() * annualisation_factor(equity_curve.index))
+        if bar_rets.std() > 0 else 0.0
     )
 
     # Filter to full-close rows for per-trade statistics

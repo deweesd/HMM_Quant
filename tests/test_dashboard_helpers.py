@@ -1,8 +1,18 @@
-import sys, os
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+"""
+Tests for the dashboard's pure figure builders.
+
+These import from app.charts rather than app.dashboard: dashboard.py is a
+top-to-bottom Streamlit script, so importing it starts the background
+scheduler and downloads live market data as a side effect.
+"""
+import os
 
 import pandas as pd
 import numpy  as np
+
+from app.charts import build_candlestick, build_equity_chart, get_regime_spans
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _make_df(n=50):
@@ -23,7 +33,6 @@ def _make_df(n=50):
 
 def test_candlestick_transparent_background():
     """build_candlestick must use transparent chart backgrounds."""
-    from app.dashboard import build_candlestick
     fig = build_candlestick(_make_df(), "BTC-USD")
     assert fig.layout.paper_bgcolor == "rgba(0,0,0,0)", \
         f"Expected transparent paper_bgcolor, got {fig.layout.paper_bgcolor}"
@@ -33,10 +42,42 @@ def test_candlestick_transparent_background():
 
 def test_equity_chart_transparent_background():
     """build_equity_chart must use transparent chart backgrounds."""
-    from app.dashboard import build_equity_chart
     idx    = pd.date_range("2025-01-01", periods=50, freq="h")
     equity = pd.Series(np.linspace(20000, 28000, 50), index=idx)
     bh     = pd.Series(np.linspace(20000, 24000, 50), index=idx)
     fig    = build_equity_chart(equity, bh, "BTC-USD")
     assert fig.layout.paper_bgcolor == "rgba(0,0,0,0)"
     assert fig.layout.plot_bgcolor  == "rgba(0,0,0,0)"
+
+
+def test_regime_spans_consolidate_consecutive_bars():
+    idx = pd.date_range("2025-01-01", periods=6, freq="h")
+    df  = pd.DataFrame({"Regime": ["Bull", "Bull", "Bear", "Bear", "Bear", "Neutral"]}, index=idx)
+    spans = get_regime_spans(df)
+    assert [s["regime"] for s in spans] == ["Bull", "Bear", "Neutral"]
+
+
+def test_regime_spans_empty_df():
+    assert get_regime_spans(pd.DataFrame({"Regime": []})) == []
+
+
+def test_importing_charts_pulls_in_neither_streamlit_nor_the_scheduler():
+    """
+    Guards the reason these tests moved off app.dashboard: importing the chart
+    helpers must not start the background scheduler or touch the network.
+
+    Runs in a subprocess so other tests' imports can't mask the result.
+    """
+    import subprocess
+    import sys
+
+    probe = (
+        "import app.charts, sys; "
+        "print('streamlit' in sys.modules, 'pipeline.scheduler' in sys.modules)"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", probe],
+        capture_output=True, text=True, cwd=REPO_ROOT, timeout=120,
+    )
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "False False", out.stdout

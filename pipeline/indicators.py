@@ -3,14 +3,31 @@ pipeline/indicators.py
 ──────────────────────
 Technical indicators for the 10-confirmation signal.
 
+Bar-count vs. wall-clock
+────────────────────────
+yfinance serves an irregular hourly series (~12 bars/day for crypto, with 2-8
+hour gaps), so "24 bars" is NOT "24 hours". Indicators whose definition is
+stated in *time* — Momentum and Volatility — are computed against wall-clock
+windows via pipeline.timegrid. The classical TA indicators (EMA, RSI, MACD,
+ADX, Vol_SMA20) remain bar-based, which is how they are conventionally defined;
+their effective horizon stretches with the gaps and that is documented in
+docs/STRATEGY.md rather than corrected here.
+
 Public API
 ──────────
   add_indicators(df) → pd.DataFrame
   compute_adx(df, period) → pd.Series
+  MOMENTUM_HOURS   — 24.0  (lookback for the Momentum confirmation)
+  VOLATILITY_HOURS — 24.0  (window for realised Volatility)
 """
 
 import numpy  as np
 import pandas as pd
+
+from pipeline.timegrid import lookback_values
+
+MOMENTUM_HOURS   = 24.0
+VOLATILITY_HOURS = 24.0
 
 
 def compute_adx(df: pd.DataFrame, period: int = 14) -> pd.Series:
@@ -72,7 +89,19 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
 
     out["ADX"]       = compute_adx(out, period=14)
     out["Vol_SMA20"] = out["Volume"].rolling(20).mean()
-    out["Momentum"]  = (out["Close"] / out["Close"].shift(24) - 1) * 100
-    out["Volatility"] = out["Returns"].rolling(24).std() * np.sqrt(24) * 100
+
+    # ── Time-based (gap-aware) indicators ─────────────────────────────────────
+    # Momentum: price change over the last MOMENTUM_HOURS of wall-clock time.
+    prev_close      = lookback_values(out["Close"], MOMENTUM_HOURS)
+    out["Momentum"] = (out["Close"].to_numpy() / prev_close - 1.0) * 100
+
+    # Volatility: realised vol over the last VOLATILITY_HOURS. Scaling by the
+    # sqrt of the *observed* bar count in each window keeps the figure on a
+    # 24-hour horizon regardless of how many bars actually landed in it. On a
+    # complete hourly grid this reduces exactly to std * sqrt(24) * 100.
+    window          = f"{int(VOLATILITY_HOURS)}h"
+    win_std         = out["Returns"].rolling(window).std()
+    win_count       = out["Returns"].rolling(window).count()
+    out["Volatility"] = win_std * np.sqrt(win_count) * 100
 
     return out

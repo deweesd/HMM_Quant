@@ -33,7 +33,7 @@ def test_make_trade_columns():
         peak_price=55000.0,
         regime_at_entry="Bull",
         confirmations_at_entry=9,
-        duration_bars=24,
+        duration_hours=24,
         exit_reason="Bear Regime",
     )
     expected_cols = [
@@ -53,7 +53,7 @@ def test_make_trade_is_partial_false_for_bear():
         entry_price=50000.0, exit_price=55000.0,
         resolved_fraction=1.0, equity_at_entry=20000.0, leverage=1.5,
         peak_price=55000.0, regime_at_entry="Bull",
-        confirmations_at_entry=9, duration_bars=24, exit_reason="Bear Regime",
+        confirmations_at_entry=9, duration_hours=24, exit_reason="Bear Regime",
     )
     assert row["Is Partial"] is False
 
@@ -65,7 +65,7 @@ def test_make_trade_is_partial_true_for_partial():
         entry_price=50000.0, exit_price=57500.0,
         resolved_fraction=0.10, equity_at_entry=20000.0, leverage=1.5,
         peak_price=57500.0, regime_at_entry="Bull",
-        confirmations_at_entry=9, duration_bars=10, exit_reason="Partial +15%",
+        confirmations_at_entry=9, duration_hours=10, exit_reason="Partial +15%",
     )
     assert row["Is Partial"] is True
 
@@ -79,7 +79,7 @@ def test_make_trade_pnl_formula():
         entry_price=50000.0, exit_price=55000.0,
         resolved_fraction=1.0, equity_at_entry=20000.0, leverage=1.5,
         peak_price=55000.0, regime_at_entry="Bull",
-        confirmations_at_entry=9, duration_bars=24, exit_reason="Bear Regime",
+        confirmations_at_entry=9, duration_hours=24, exit_reason="Bear Regime",
     )
     assert abs(row["PnL ($)"] - 3000.0) < 0.01
     assert abs(row["Return %"] - 15.0) < 0.001
@@ -183,6 +183,77 @@ def test_position_fraction_reduces_after_partial():
     bear_row = trades[trades["Exit Reason"] == "Bear Regime"].iloc[0]
     # Position % for the Bear exit row = remaining fraction × 100 = 90.0
     assert abs(bear_row["Position %"] - 90.0) < 0.01
+
+
+# ── wall-clock semantics on an irregular index ────────────────────────────────
+
+def test_duration_is_wall_clock_hours_not_bar_count():
+    """On a 2-hourly grid, 3 bars held == 6 hours, not 3."""
+    closes  = [50000.0, 50000.0, 50000.0, 55000.0, 55000.0]
+    regimes = ["Bull", "Bull", "Bull", "Bull", "Bear"]
+    signals = ["LONG", "NEUTRAL", "NEUTRAL", "NEUTRAL", "NEUTRAL"]
+    df = _make_df(closes, regimes, signals, freq="2h")
+
+    eq, bh, trades, metrics = run_backtest(df)
+
+    # Entry at bar 0, exit at bar 4 → 4 bars x 2h = 8 hours.
+    assert trades.iloc[0]["Duration (h)"] == 8
+
+
+def test_cooldown_is_measured_in_hours_not_bars():
+    """
+    Two LONG signals 40 bars apart on a 2-hourly grid are 80 hours apart, which
+    clears the 72-hour cooldown. A bar-count cooldown would have blocked the
+    second entry.
+    """
+    n       = 60
+    closes  = [50000.0] * n
+    regimes = ["Bull"] * n
+    signals = ["NEUTRAL"] * n
+    signals[0]  = "LONG"
+    regimes[1]  = "Bear"       # force an exit at bar 1
+    signals[41] = "LONG"       # bar 41 is 80h after the bar-1 exit
+    df = _make_df(closes, regimes, signals, freq="2h")
+
+    eq, bh, trades, metrics = run_backtest(df)
+
+    entries = sorted(set(trades["Entry Time"]))
+    assert len(entries) == 2, f"expected re-entry after cooldown, got {entries}"
+
+
+def test_cooldown_still_blocks_reentry_inside_72_hours():
+    n       = 60
+    closes  = [50000.0] * n
+    regimes = ["Bull"] * n
+    signals = ["NEUTRAL"] * n
+    signals[0]  = "LONG"
+    regimes[1]  = "Bear"       # exit at bar 1
+    signals[10] = "LONG"       # bar 10 is only 18h later on a 2-hourly grid
+    df = _make_df(closes, regimes, signals, freq="2h")
+
+    eq, bh, trades, metrics = run_backtest(df)
+
+    entries = sorted(set(trades["Entry Time"]))
+    assert len(entries) == 1, f"cooldown should have blocked re-entry, got {entries}"
+
+
+def test_sharpe_annualisation_scales_with_bar_spacing():
+    """
+    The same return path sampled at 1h and 2h spacing must not produce wildly
+    different annualised Sharpe — the factor is inferred from the index.
+    """
+    rng = np.random.default_rng(7)
+    n   = 400
+    path = 50000 * np.exp(np.cumsum(rng.normal(0.0002, 0.004, n)))
+
+    regimes = ["Bull"] * n
+    signals = ["LONG"] + ["NEUTRAL"] * (n - 1)
+
+    m_1h = run_backtest(_make_df(path, regimes, signals, freq="h"))[3]
+    m_2h = run_backtest(_make_df(path, regimes, signals, freq="2h"))[3]
+
+    # Identical per-bar returns; only the annualisation factor differs, by sqrt(2).
+    assert m_2h["Sharpe Ratio"] == pytest.approx(m_1h["Sharpe Ratio"] / np.sqrt(2), rel=1e-3)
 
 
 # ── _compute_metrics ──────────────────────────────────────────────────────────
