@@ -6,12 +6,17 @@ Regime-Based Trading Dashboard — Streamlit App
 Run with:
     streamlit run app/dashboard.py
 
-Tabs
-────
-  📊 Dashboard   — Live ticker cards, current signal, candlestick with
-                   regime background, backtest metrics
-  📋 Backtest    — Equity curve vs Buy & Hold, trade log table
-  📖 README      — Model guide, indicator reference, disclaimers
+This module is a top-to-bottom Streamlit script, NOT an importable module —
+importing it executes the app, starts the background scheduler and downloads
+live market data. Pure logic lives in app/charts.py and app/metrics.py so it
+can be unit tested; add new testable helpers there rather than here.
+
+Tabs (routed by the ?tab= query param)
+──────────────────────────────────────
+  live      — Ticker cards, hero signal, risk panel, candlestick with regime
+              background, confirmation detail, scenario calculator, backtest metrics
+  backtest  — Historical replay, equity curve vs Buy & Hold, trade log table
+  about     — Model guide, indicator reference, data caveats, disclaimers
 """
 
 import sys, os
@@ -1003,7 +1008,7 @@ elif _active_tab == "about":
   <h3>Model Parameters</h3>
   <div class="hmm-stat-row"><span class="hmm-stat-key">Model</span><span class="hmm-stat-val">GaussianHMM</span></div>
   <div class="hmm-stat-row"><span class="hmm-stat-key">Covariance</span><span class="hmm-stat-val">Full</span></div>
-  <div class="hmm-stat-row"><span class="hmm-stat-key">Iterations</span><span class="hmm-stat-val">1,000</span></div>
+  <div class="hmm-stat-row"><span class="hmm-stat-key">Iterations</span><span class="hmm-stat-val">100 (tol 1e-2)</span></div>
   <div class="hmm-stat-row"><span class="hmm-stat-key">Scaler</span><span class="hmm-stat-val">StandardScaler</span></div>
   <div class="hmm-stat-row"><span class="hmm-stat-key">Features</span><span class="hmm-stat-val">Returns, Range, Vol &#x394;</span></div>
 </div>
@@ -1012,7 +1017,8 @@ elif _active_tab == "about":
   <div class="hmm-stat-row"><span class="hmm-stat-key">Leverage</span><span class="hmm-stat-val">1.5&times;</span></div>
   <div class="hmm-stat-row"><span class="hmm-stat-key">Start Capital</span><span class="hmm-stat-val">$20,000</span></div>
   <div class="hmm-stat-row"><span class="hmm-stat-key">Cooldown</span><span class="hmm-stat-val">72 hrs post-exit</span></div>
-  <div class="hmm-stat-row"><span class="hmm-stat-key">Exit Trigger</span><span class="hmm-stat-val">Bear regime flip</span></div>
+  <div class="hmm-stat-row"><span class="hmm-stat-key">&sigma; Gate</span><span class="hmm-stat-val">LONG blocked above 8%</span></div>
+  <div class="hmm-stat-row"><span class="hmm-stat-key">Exit Triggers</span><span class="hmm-stat-val">Bear flip &middot; &minus;5% trail &middot; ladder</span></div>
 </div>
 <div class="hmm-disclaimer">
   &#x26A0;&#xFE0F; <strong>Not financial advice.</strong> Educational use only.
@@ -1052,7 +1058,7 @@ Unlike simple rules (e.g. "RSI > 70 = overbought"), an HMM:
 | Model | `hmmlearn.GaussianHMM` | Continuous emission distributions |
 | States | 6 (adjustable) | Captures Bull, Bear, and Neutral sub-regimes |
 | Covariance | `full` | Each state has its own 3×3 covariance matrix |
-| Iterations | 1,000 | EM algorithm convergence |
+| Iterations | 100 (`tol=1e-2`) | Latency trade-off — was 1,000 at `tol=1e-4` |
 | Scaler | `StandardScaler` | Required — prevents ill-conditioned covariances |
 
 **State labelling** is automatic:
@@ -1099,8 +1105,11 @@ This double-filter reduces false signals.
 
 | Rule | Detail |
 |---|---|
-| Exit trigger | Close position when regime flips to Bear |
-| Cooldown | 72-hour ban on re-entry after any exit |
+| Exit — regime | Close in full when the regime flips to Bear |
+| Exit — trailing stop | Close in full when price falls 5% below the peak since entry |
+| Exit — partial ladder | Scale out at +15/30/45/60/100% (10/15/20/30% then half the remainder) |
+| σ gate | LONG suppressed entirely when realised volatility exceeds 8% |
+| Cooldown | 72 hours of wall-clock time before re-entry after any exit |
 | Leverage | 1.5× simulated on PnL |
 | Position size | 100% of current equity per trade |
 
@@ -1110,32 +1119,61 @@ This double-filter reduces false signals.
 
 - **Data**: Yahoo Finance hourly OHLCV, up to 730 days
 - **Starting capital**: $20,000 · No transaction costs or slippage
-- **No look-ahead bias** — signals computed bar-by-bar in sequence
 - **Compounding**: equity compounds across trades
+- **Signals are computed bar-by-bar in sequence** — no future bar informs a past decision
 
 | Metric | Definition |
 |---|---|
 | Total Return | `(final_equity / 20,000 − 1) × 100` |
 | Buy & Hold | Passive hold over same period |
 | Alpha | Total Return − Buy & Hold (pp) |
-| Win Rate | % of completed trades that were profitable |
+| Win Rate | % of full-close trades that were profitable (partial rows excluded) |
 | Max Drawdown | Largest peak-to-trough equity decline |
-| Sharpe Ratio | Annualised `mean(ret) / std(ret)` using `√8760` |
+| Sharpe Ratio | `mean(r) / std(r) × √(bars per year)`, inferred from the actual bar spacing |
+
+> ⚠️ **Entry timing is optimistic.** A LONG fills at the close of the same bar
+> that generated the signal — but that signal is derived *from* that close, so
+> in live trading you could not have acted on it at that price. Treat backtest
+> returns as an upper bound. Fees and slippage are also excluded.
 
 ---
 
-## 7. Sidebar Controls
+## 7. Data Quality — the hourly series has holes
+
+yfinance does not serve a complete hourly grid for crypto. Over a 727-day
+window it returns roughly **8,500 bars where a full grid would hold ~17,450**.
+Most consecutive gaps are exactly 1 hour, but scattered multi-hour holes account
+for the shortfall.
+
+Anything defined in *time* is therefore computed against wall-clock windows
+rather than bar counts — Momentum, Volatility, the cooldown, trade durations,
+and the Sharpe annualisation factor (~4,250 bars/year, not 8,760).
+
+The classical indicators — EMA, RSI, MACD, ADX, volume SMA — remain bar-based,
+as they are conventionally defined. Their effective horizon stretches with the
+gaps: EMA 200 spans closer to 400 hours than 200.
+
+---
+
+## 8. Sidebar Controls
 
 | Control | Effect |
 |---|---|
-| Focus Ticker | Selects asset for signal, chart, and backtest |
+| Focus Ticker | Selects asset for signal, chart, scenario, and backtest |
 | Data Window | 365d or 730d of hourly history |
 | HMM States | Number of hidden regimes (4–8) |
-| Chart Bars | Hourly bars displayed in candlestick chart |
+| Position Mode | Recommended ladder, or a custom 5-tier ladder |
+| Position Size | Hypothetical capital used by the Scenario Calculator |
+| Display Timezone | Timezone for the "Data as of" freshness stamp |
+| Light mode | Toggles the light colour palette |
+
+> Only the default 730d / 6-state combination is pre-warmed by the background
+> scheduler. Changing either control forces a live recompute of all four
+> tickers, which takes 30–60s.
 
 ---
 
-## 8. Market Cap
+## 9. Market Cap
 
 > **Market Cap = Current Price × Circulating Supply**
 
@@ -1144,7 +1182,7 @@ Circulating supply figures can vary across data providers.
 
 ---
 
-## 9. Data Sources
+## 10. Data Sources
 
 | Source | Purpose |
 |---|---|
@@ -1156,9 +1194,11 @@ Circulating supply figures can vary across data providers.
 
 ---
 
-## 10. Limitations
+## 11. Limitations
 
 - **No transaction costs**: Real trading incurs fees, spread, and slippage
+- **Optimistic entry fill**: Entries execute at the signal bar's own close (see §6)
+- **Sparse hourly data**: Roughly half the hourly bars are missing (see §7)
 - **HMM instability**: State labels can shift between runs due to random initialisation
 - **Hourly granularity**: Signals lag intraday moves; crypto can gap significantly
 - **Leverage risk**: 1.5× amplifies losses during fast Bear regime flips
