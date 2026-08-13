@@ -181,6 +181,15 @@ The dashboard's Risk Overview reports two figures that are easy to confuse:
 
 ## 6. Known Limitations
 
+> **The largest limitation is the model itself.** See
+> [CURRENT_STATUS_BUILD.md](CURRENT_STATUS_BUILD.md) for the empirical review:
+> the fitted states have expected dwell times of 1.1–1.9 bars (no persistence),
+> Bull/Bear resolve to large-candle states rather than trends, and forward
+> returns after a LONG signal are not statistically distinguishable from zero.
+> The rules documented above are implemented correctly; that is a separate
+> question from whether they work.
+
+
 - **No transaction costs** — real trading incurs fees, spread, and slippage.
 - **Entry timing is optimistic** — a LONG entry fills at the close of the same bar that produced the signal, and that signal is computed *from* that close. Shifting entry one bar forward would be the conservative treatment.
 - **HMM instability** — state labels can shift between runs; the fit is seeded (`RANDOM_SEED = 42`) for reproducibility.

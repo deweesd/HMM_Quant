@@ -1046,11 +1046,23 @@ At each hour, the market is in exactly one hidden state. The model learns:
 - The **probability of transitioning** from one state to another
 - The **emission distribution** — what feature values each state tends to produce
 
-### Why use an HMM for regime detection?
+### Why an HMM was chosen
 Unlike simple rules (e.g. "RSI > 70 = overbought"), an HMM:
-- Captures *regime persistence* — markets trend, they don't flip randomly
 - Models *multi-dimensional structure* — considers returns, volatility, and volume simultaneously
 - Is **unsupervised** — no labelled data or manual regime definitions needed
+- *In principle* captures regime persistence, since state transitions are modelled explicitly
+
+> ⚠️ **What the fitted model actually does.** On current data that third
+> property does not materialise. Every fitted state has an expected dwell time
+> of 1.1–1.9 bars, and the median regime run is a single bar — the Markov
+> structure contributes almost nothing, and the model behaves like a per-bar
+> Gaussian mixture. The Bull and Bear states turn out to be *large-candle*
+> states (~3–4× the typical intrabar range on heavy volume), so "Bull" describes
+> the bar that just closed rather than forecasting the next one. Measured
+> forward returns after a LONG signal are not statistically distinguishable from
+> zero, and are negative on BTC. See
+> [docs/CURRENT_STATUS_BUILD.md](https://github.com/deweesd/HMM_Quant/blob/main/docs/CURRENT_STATUS_BUILD.md)
+> for the full analysis. Treat the signals here as a research artefact, not an edge.
 
 ### Implementation
 | Parameter | Value | Reason |
@@ -1058,7 +1070,7 @@ Unlike simple rules (e.g. "RSI > 70 = overbought"), an HMM:
 | Model | `hmmlearn.GaussianHMM` | Continuous emission distributions |
 | States | 6 (adjustable) | Captures Bull, Bear, and Neutral sub-regimes |
 | Covariance | `full` | Each state has its own 3×3 covariance matrix |
-| Iterations | 100 (`tol=1e-2`) | Latency trade-off — was 1,000 at `tol=1e-4` |
+| Iterations | 100 (`tol=1e-2`) | Latency trade-off — was 1,000 at `tol=1e-4`. **EM hits this cap without converging** (final Δ ≈ 0.03 > tol) |
 | Scaler | `StandardScaler` | Required — prevents ill-conditioned covariances |
 
 **State labelling** is automatic:

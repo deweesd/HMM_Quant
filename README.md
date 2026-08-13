@@ -87,6 +87,14 @@ Positions exit on a Bear regime flip, a 5% trailing stop, or a 5-tier partial pr
 
 See [docs/STRATEGY.md](docs/STRATEGY.md) for the full signal table, exit rules, and the data caveats that shape them.
 
+> ⚠️ **Read this before drawing conclusions from the signals.**
+> [docs/CURRENT_STATUS_BUILD.md](docs/CURRENT_STATUS_BUILD.md) reviews the model
+> empirically. In short: the fitted HMM does not detect persistent regimes
+> (expected dwell time 1.1–1.9 bars), its Bull/Bear states are large-candle
+> states rather than trends, and the LONG signal shows **no statistically
+> significant forward edge** on any of the four assets — it is negative on BTC.
+> The engineering is sound; the modelling premise is not yet validated.
+
 ---
 
 ## Tickers
