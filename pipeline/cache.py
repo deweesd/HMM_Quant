@@ -16,6 +16,12 @@ error was swallowed upstream, and the app silently fell back to recomputing the
 whole pipeline on each cold start. Writes now degrade to ephemeral temp storage
 and report that they did so, rather than failing invisibly.
 
+In-memory fallback
+──────────────────
+When a disk write fails, the result is kept in process memory (same TTL) so
+the background warm-up's work is not thrown away: the dashboard reads it back
+instead of recomputing. It is lost on restart, unlike the disk cache.
+
 Schema version
 ──────────────
 CACHE_SCHEMA_VERSION is part of every filename. Bump it whenever the shape or
@@ -38,6 +44,8 @@ import logging
 import os
 import pickle
 import tempfile
+import threading
+import time
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -56,6 +64,16 @@ _fallback_dir_cache: Optional[str] = None
 
 # Set when a write fails, so the UI can say so instead of silently recomputing.
 _last_write_error: Optional[str] = None
+
+# path -> (unix time written, data). Only populated when a disk write fails.
+_memory: dict = {}
+_memory_lock = threading.Lock()
+
+
+def _clear_memory() -> None:
+    """Drop the in-memory fallback (for tests)."""
+    with _memory_lock:
+        _memory.clear()
 
 
 def _fallback_dir() -> str:
@@ -139,17 +157,30 @@ def write_cache(ticker: str, period: str, n_states: int, data: dict) -> bool:
         os.replace(tmp_path, path)
         _update_manifest(ticker)
         _last_write_error = None
+        with _memory_lock:
+            _memory.pop(path, None)
         logger.info("Cache written: %s", path)
         return True
     except (OSError, pickle.PicklingError) as exc:
         _last_write_error = f"{type(exc).__name__}: {exc}"
-        logger.warning("Cache write failed for %s (%s): %s", ticker, path, exc)
+        logger.warning("Cache write failed for %s (%s): %s — keeping it in memory",
+                       ticker, path, exc)
+        with _memory_lock:
+            _memory[path] = (time.time(), data)
         return False
 
 
 def read_cache(ticker: str, period: str, n_states: int) -> Optional[dict]:
     """Return cached data if present and within TTL, else None."""
     path = _cache_path(ticker, period, n_states)
+    with _memory_lock:
+        hit = _memory.get(path)
+    if hit is not None:
+        written, data = hit
+        if (time.time() - written) / 60 <= TTL_MINUTES:
+            return data
+        with _memory_lock:
+            _memory.pop(path, None)
     try:
         if not os.path.exists(path):
             return None

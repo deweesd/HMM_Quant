@@ -13,7 +13,7 @@ HMM_Quant uses a Hidden Markov Model (HMM) to detect latent market regimes in ho
 
 This shapes several definitions below, so it comes first.
 
-yfinance does not return a complete hourly grid for crypto. Over a 727-day window it serves roughly **8,500 bars where a full grid would hold ~17,450** — about half. Most *consecutive* gaps really are 1 hour, but scattered multi-hour holes account for the shortfall.
+The *modelled* series covers only about half the hourly grid. As of Dec 2026 Yahoo returns a near-complete grid (~17,480 bars over 729 days), but about half of those bars report `Volume == 0`; `Vol_Change = Volume.pct_change()` is then inf/NaN and `engineer_features` drops them, leaving **~8,650 bars**. (In Aug 2026 the gaps came from Yahoo itself; the outcome is the same.) The surviving bars are scattered, so the index has many multi-hour holes.
 
 Two consequences:
 

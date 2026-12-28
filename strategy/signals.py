@@ -12,6 +12,8 @@ Public API
   CONFIRM_LABELS — {col_name: human_readable_label}
 """
 
+import logging
+import time
 import warnings
 import numpy  as np
 import pandas as pd
@@ -20,6 +22,8 @@ from pipeline.download   import download_ohlcv, PERIOD, INTERVAL
 from pipeline.features   import engineer_features
 from pipeline.indicators import add_indicators
 from models.hmm          import fit_hmm, N_STATES, RANDOM_SEED
+
+logger = logging.getLogger(__name__)
 
 warnings.filterwarnings("ignore")
 
@@ -98,12 +102,27 @@ def get_ticker_data(
 
     Returns dict with keys: df, bull_state_id, bear_state_id, state_summary, ticker
     """
+    t0  = time.perf_counter()
     raw = download_ohlcv(ticker, period, interval)
+    t1  = time.perf_counter()
     df  = engineer_features(raw)
     df  = add_indicators(df)
     df  = df.dropna(subset=_INDICATOR_COLS).copy()
-    df, bull_id, bear_id, summary, _, _ = fit_hmm(df, n_states=n_states, random_state=rand_seed)
+    t2  = time.perf_counter()
+    df, bull_id, bear_id, summary, model, _ = fit_hmm(df, n_states=n_states, random_state=rand_seed)
+    t3  = time.perf_counter()
     df  = score_signals(df)
+    t4  = time.perf_counter()
+
+    # One line per run so a slow deploy can be diagnosed from the host's logs.
+    monitor = getattr(model, "monitor_", None)
+    logger.info(
+        "Pipeline %s: %d raw bars -> %d modelled | download %.1fs, features %.1fs, "
+        "HMM fit %.1fs (%s iters, converged=%s), signals %.1fs, total %.1fs",
+        ticker, len(raw), len(df), t1 - t0, t2 - t1, t3 - t2,
+        getattr(monitor, "iter", "?"), getattr(monitor, "converged", "?"),
+        t4 - t3, t4 - t0,
+    )
 
     return {
         "df":            df,

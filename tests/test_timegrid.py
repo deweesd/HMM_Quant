@@ -22,6 +22,14 @@ def test_median_bar_hours_regular_hourly_grid():
     assert median_bar_hours(_regular()) == pytest.approx(1.0)
 
 
+@pytest.mark.parametrize("unit", ["s", "ms", "us", "ns"])
+def test_median_bar_hours_is_independent_of_datetime_resolution(unit):
+    # pandas 3 defaults to "us"; the original int64/3.6e12 code assumed "ns".
+    idx = _regular().as_unit(unit)
+    assert median_bar_hours(idx) == pytest.approx(1.0)
+    assert bars_per_year(idx) == pytest.approx(HOURS_PER_YEAR)
+
+
 def test_median_bar_hours_regular_two_hourly_grid():
     assert median_bar_hours(_regular(freq="2h")) == pytest.approx(2.0)
 

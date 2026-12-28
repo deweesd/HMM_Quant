@@ -11,16 +11,19 @@ Detects latent market regimes in hourly BTC, ETH, SOL, and ADA data using a 6-st
 
 ## Hosting & Infrastructure
 
-The app ships as a self-contained Docker image and is **host-neutral** — it reads `$PORT` at startup, so it runs as-is on any container host (Render, Fly.io, Cloud Run, Heroku, a VPS).
+The app ships as a self-contained Docker image (Streamlit on port **8501**, hardcoded).
 
-> **Hosting status:** the Railway deployment has been retired. `railway.toml` is gone and the Dockerfile no longer assumes Railway's volume conventions. A replacement host has not been selected yet.
+> **Hosting status (2026-12-28):** live on **Railway** (Dockerfile auto-detected, volume at `/data`, auto-deploys on push to `main`) behind **Cloudflare** (proxied CNAMEs for `btgtraders.com` and `www`).
+> - The domains target port **8501**. The Dockerfile hardcodes it instead of reading Railway's injected `$PORT` (8080), which is what caused the Dec 2026 502s. If you change the port, change the domain's target port in Railway → Networking too.
+> - The container runs as root so it can write the root-owned `/data` volume and Streamlit's `$HOME` files. The Railway variables `PORT=8501` / `STREAMLIT_SERVER_PORT=8501` / `RAILWAY_RUN_UID=0` are harmless but no longer required.
+> - On another host, map its port to 8501.
 
 | Layer | Technology |
 |---|---|
 | Frontend / UI | Streamlit (Python) |
 | Charting | Plotly |
 | Containerization | Docker (python:3.11-slim, multi-stage) |
-| Hosting | *not currently deployed* |
+| Hosting | Railway (Docker) behind Cloudflare |
 | Domain | btgtraders.com via Namecheap |
 | Market Data | yfinance (Yahoo Finance) |
 | Regime Model | hmmlearn GaussianHMM |

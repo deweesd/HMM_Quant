@@ -71,7 +71,7 @@ Two layers, with different lifetimes:
 | `st.cache_data` | in-process, per parameter set | 3600s (4200s for `load_ticker`) |
 | `pipeline/cache.py` | on disk, shared across restarts if a volume is mounted | 70 min |
 
-`pipeline/scheduler.py` warms cold entries at startup and refreshes all four tickers every 60 minutes, so a visitor normally hits a warm cache.
+`pipeline/scheduler.py` warms cold entries at startup **on a background thread** (the page renders immediately; `load_ticker` calls `wait_for_ticker()` so it reuses the warm-up result instead of computing it twice) and refreshes all four tickers every 60 minutes. If the disk write fails, results are kept in process memory for the TTL. Each pipeline run logs one INFO timing line (download / features / HMM fit / signals) to stdout, which is visible in the host's deploy logs.
 
 **Cache location** resolves in order: `CACHE_DIR` env var → `/data/cache` on POSIX hosts with a writable `/data` → a directory under the system temp dir. Writes never raise; on failure the app degrades to recomputing per request and `cache_status()` reports it so the dashboard can surface a warning.
 
@@ -123,7 +123,7 @@ Two layers, with different lifetimes:
 ### `pipeline/scheduler.py`
 | Symbol | Type | Description |
 |--------|------|-------------|
-| `create_scheduler()` | function | Warms stale caches, starts the 60-min job. Call via `st.cache_resource` |
+| `create_scheduler()` | function | Starts the background warm-up thread and the 60-min job. Call via `st.cache_resource` |
 | `refresh_all_tickers()` | function | Full pipeline for all 4 tickers → disk |
 | `DEFAULT_PERIOD` / `DEFAULT_N_STATES` | — | `"730d"` / `6` |
 

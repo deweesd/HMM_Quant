@@ -10,6 +10,28 @@ This document is deliberately blunt. Every empirical claim below was measured ag
 
 ---
 
+## Update — 2026-12-28 (re-run on current data and pinned libraries)
+
+Re-ran the diagnostics on fresh data (pandas 3.1.2, numpy 2.6.0, hmmlearn 0.3.3). **The conclusions above stand.**
+
+- **Data:** Yahoo now returns a near-complete hourly grid (~17,480 bars), but ~50% of bars have `Volume == 0` and are dropped by the `Vol_Change` feature, so ~8,650 bars are modelled, about the same as before. The time-grid fixes remain necessary.
+- **EM:** now genuinely converges (54–92 iterations, under the 100 cap).
+- **Regimes are still not persistent:** mean dwell 1.1–2.3 bars; median regime run 1 bar; 64.6% of runs are shorter than 3 bars (BTC).
+- **No forward edge:** Bull next-bar t-stats +1.06 to +1.98 (not significant). The 24h-forward return after a Bull bar is negative on all four tickers (BTC −0.38%, t = −3.40).
+- **Backtest (730d):** BTC −32.4% vs B&H −48.2%; ETH −50.2% vs −54.6%; SOL −62.8% vs −69.2%; ADA +21.7% vs −86.0%. Win rate 32–37%. "Beats buy & hold" here mostly means "was in cash during a falling market."
+
+**Operational fixes in the same change:**
+
+- Live-tab chart drew one regime band per run with `fig.add_shape`, which is quadratic. Thousands of 1-bar runs made each render take minutes. The bands are now assigned in one batch (cold Live tab: minutes → ~14s).
+- Startup warm-up is no longer synchronous.
+- The container runs as root (the volume write and `$HOME` PermissionErrors are gone).
+- The port is hardcoded to 8501.
+- BLAS threads are capped at 1.
+- `median_bar_hours` was 1000× off under pandas 3's microsecond datetimes; it is now resolution-safe.
+- `requirements.txt` is pinned exactly.
+
+---
+
 ## 1. What the system computes
 
 ```

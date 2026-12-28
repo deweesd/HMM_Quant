@@ -23,6 +23,7 @@ import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from zoneinfo import ZoneInfo
 
+import logging
 import warnings
 warnings.filterwarnings("ignore")
 
@@ -50,7 +51,26 @@ from app.charts  import (
 )
 from app.metrics import compute_risk_metrics, compute_sr_ranking
 from pipeline.cache     import read_cache, write_cache, get_last_refreshed, cache_status
-from pipeline.scheduler import create_scheduler
+from pipeline.scheduler import (
+    create_scheduler, wait_for_ticker, DEFAULT_PERIOD, DEFAULT_N_STATES,
+)
+
+
+# ── Logging — the pipeline's INFO lines (timings, cache writes) go to stdout ───
+# so the host's deploy logs show where startup time goes. Without a handler
+# Python drops INFO and only prints WARNING+ via its last-resort handler.
+def _configure_logging() -> None:
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    for name in ("pipeline", "strategy", "models"):
+        lg = logging.getLogger(name)
+        if not any(getattr(h, "_hmm_quant", False) for h in lg.handlers):
+            handler._hmm_quant = True
+            lg.addHandler(handler)
+        lg.setLevel(logging.INFO)
+        lg.propagate = False
+
+_configure_logging()
 
 # ══════════════════════════════════════════════════════════════════════════════
 # PAGE CONFIG
@@ -190,6 +210,10 @@ with st.sidebar:
 @st.cache_data(ttl=4200, show_spinner="Computing HMM pipeline…")
 def load_ticker(ticker: str, period: str, n_states: int) -> dict:
     """Load full pipeline: disk cache first, live compute fallback."""
+    # If the startup warm-up is computing this exact result, wait for it rather
+    # than running the same ~10-60s pipeline twice in parallel.
+    if period == DEFAULT_PERIOD and n_states == DEFAULT_N_STATES:
+        wait_for_ticker(ticker)
     cached = read_cache(ticker, period, n_states)
     if cached is not None:
         return cached
@@ -794,8 +818,9 @@ _cache = cache_status()
 if not _cache["writable"]:
     st.markdown(
         f'<div class="hmm-cache-warn">Disk cache unavailable at '
-        f'<code>{_cache["dir"]}</code> — every page load recomputes the full '
-        f'pipeline (~30-60s). {_cache["last_error"] or ""}</div>',
+        f'<code>{_cache["dir"]}</code>. Results are kept in memory only, so the '
+        f'first load after each restart or hourly refresh recomputes the '
+        f'pipeline. {_cache["last_error"] or ""}</div>',
         unsafe_allow_html=True,
     )
 elif not _cache["persistent"]:
@@ -850,7 +875,7 @@ if _active_tab == "live":
   </div>
 </div>
 """, unsafe_allow_html=True)
-        st.plotly_chart(chart, use_container_width=True, key="main_chart")
+        st.plotly_chart(chart, width="stretch", key="main_chart")
         render_conf_panel(latest)
 
     # ── Scenario Calculator ───────────────────────────────────────────────────
@@ -942,7 +967,7 @@ elif _active_tab == "backtest":
   </div>
 </div>
 """, unsafe_allow_html=True)
-        st.plotly_chart(eq_fig, use_container_width=True, key="eq_chart")
+        st.plotly_chart(eq_fig, width="stretch", key="eq_chart")
 
         # Trade log
         n_trades  = len(trades_df)
@@ -967,7 +992,7 @@ elif _active_tab == "backtest":
                     return ""
             st.dataframe(
                 trades_df.style.map(color_ret, subset=["Return %"]),
-                use_container_width=True,
+                width="stretch",
                 hide_index=False,
             )
     except Exception as e:
@@ -1223,6 +1248,6 @@ Circulating supply figures can vary across data providers.
         res = all_data[selected_ticker]
         st.dataframe(
             style_summary(res["state_summary"]),
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )

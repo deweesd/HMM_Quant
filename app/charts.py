@@ -32,8 +32,8 @@ REGIME_FILL = {
 def get_regime_spans(df: pd.DataFrame) -> list:
     """
     Consolidate consecutive same-regime bars into (start, end, regime) tuples.
-    With 17k bars this produces ~500-2000 spans rather than 17k shapes,
-    which keeps the plotly chart responsive.
+    On the real data regimes flip almost every bar, so ~8.6k bars still give
+    thousands of spans; build_candlestick assigns them in one batch.
     """
     if df.empty:
         return []
@@ -59,9 +59,10 @@ def build_candlestick(df_plot: pd.DataFrame, ticker: str) -> go.Figure:
     BUY  markers: green triangle at signal transition to LONG (with exit-target hover)
     SELL markers: red triangle at Bear regime flip while previously LONG
 
-    NOTE: We use fig.add_shape(row=1) for regime bands rather than
-    fig.add_vrect() because vrect ignores the row= parameter and
-    bleeds onto the volume subplot.
+    NOTE: Regime bands are layout shapes referenced to row 1's axes
+    (xref="x", yref="y domain"), not fig.add_vrect(), which ignores row= and
+    bleeds onto the volume subplot. They are assigned in one batch because
+    per-shape add_shape calls are quadratic.
     """
     spans = get_regime_spans(df_plot)
 
@@ -75,8 +76,12 @@ def build_candlestick(df_plot: pd.DataFrame, ticker: str) -> go.Figure:
     )
 
     # ── Regime background (row 1 only) ────────────────────────────────────────
-    for span in spans:
-        fig.add_shape(
+    # Built as plain dicts and assigned once. Calling fig.add_shape per span
+    # re-validates every shape already on the figure, so it is quadratic: with
+    # the real data's ~5,000 one-or-two-bar regime runs it took minutes.
+    # xref "x" / yref "y domain" pin the bands to row 1 of the subplot grid.
+    regime_shapes = [
+        dict(
             type      = "rect",
             xref      = "x",
             yref      = "y domain",
@@ -85,10 +90,12 @@ def build_candlestick(df_plot: pd.DataFrame, ticker: str) -> go.Figure:
             y0        = 0,
             y1        = 1,
             fillcolor = REGIME_FILL.get(span["regime"], REGIME_FILL["Neutral"]),
-            line_width = 0,
+            line      = dict(width=0),
             layer     = "below",
-            row=1, col=1,
         )
+        for span in spans
+    ]
+    fig.update_layout(shapes=regime_shapes)
 
     # ── Candlestick ───────────────────────────────────────────────────────────
     fig.add_trace(go.Candlestick(

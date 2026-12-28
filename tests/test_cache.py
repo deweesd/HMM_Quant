@@ -8,8 +8,11 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def patch_cache_dir(tmp_path, monkeypatch):
+    import pipeline.cache as cache_mod
     monkeypatch.setenv("CACHE_DIR", str(tmp_path))
+    cache_mod._clear_memory()
     yield
+    cache_mod._clear_memory()
 
 
 def test_read_cache_returns_none_when_missing():
@@ -208,3 +211,41 @@ def test_get_last_refreshed_returns_none_for_legacy_string_entries():
     with open(cache_mod._manifest_path(), "w") as f:
         _json.dump({"BTC-USD": "14:32 UTC"}, f)
     assert cache_mod.get_last_refreshed("BTC-USD") is None
+
+
+# ── in-memory fallback when the disk write fails ──────────────────────────────
+
+def _break_disk(monkeypatch):
+    import pipeline.cache as cache_mod
+
+    def boom(*a, **k):
+        raise PermissionError("Permission denied")
+
+    monkeypatch.setattr(cache_mod.os, "makedirs", boom)
+
+
+def test_failed_write_is_still_readable_from_memory(monkeypatch):
+    from pipeline.cache import read_cache, write_cache
+    _break_disk(monkeypatch)
+    assert write_cache("BTC-USD", "730d", 6, {"x": 42}) is False
+    assert read_cache("BTC-USD", "730d", 6) == {"x": 42}
+    assert read_cache("ETH-USD", "730d", 6) is None
+
+
+def test_memory_fallback_respects_ttl(monkeypatch):
+    import pipeline.cache as cache_mod
+    _break_disk(monkeypatch)
+    cache_mod.write_cache("BTC-USD", "730d", 6, {"x": 1})
+    later = time.time() + (cache_mod.TTL_MINUTES + 1) * 60
+    monkeypatch.setattr(cache_mod.time, "time", lambda: later)
+    assert cache_mod.read_cache("BTC-USD", "730d", 6) is None
+
+
+def test_successful_write_replaces_memory_entry(monkeypatch):
+    import pipeline.cache as cache_mod
+    with monkeypatch.context() as m:
+        _break_disk(m)
+        cache_mod.write_cache("BTC-USD", "730d", 6, {"x": "memory"})
+    assert cache_mod.write_cache("BTC-USD", "730d", 6, {"x": "disk"}) is True
+    assert cache_mod.read_cache("BTC-USD", "730d", 6) == {"x": "disk"}
+    assert cache_mod._memory == {}

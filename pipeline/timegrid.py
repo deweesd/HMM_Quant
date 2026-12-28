@@ -36,7 +36,9 @@ def median_bar_hours(index: pd.DatetimeIndex) -> float:
     if index is None or len(index) < 2:
         return _DEFAULT_BAR_HOURS
 
-    deltas = np.diff(index.view("int64")) / 3.6e12   # ns → hours
+    # Timedelta arithmetic, not raw int64: pandas 3 defaults to microsecond
+    # resolution, so dividing the int64 view by 3.6e12 (ns per hour) was 1000x off.
+    deltas = (index[1:] - index[:-1]).total_seconds().to_numpy() / 3600.0
     deltas = deltas[np.isfinite(deltas) & (deltas > 0)]
     if deltas.size == 0:
         return _DEFAULT_BAR_HOURS

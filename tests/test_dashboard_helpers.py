@@ -61,6 +61,23 @@ def test_regime_spans_empty_df():
     assert get_regime_spans(pd.DataFrame({"Regime": []})) == []
 
 
+def test_candlestick_draws_one_row1_band_per_regime_span_quickly():
+    # Real data flips regime almost every bar; per-shape add_shape was
+    # quadratic and took minutes. A batch assignment must stay fast.
+    import time
+    n  = 4000
+    df = _make_df(n)
+    df["Regime"] = np.where(np.arange(n) % 2 == 0, "Bull", "Bear")
+
+    t0  = time.perf_counter()
+    fig = build_candlestick(df, "BTC-USD")
+    assert time.perf_counter() - t0 < 10
+
+    bands = [s for s in fig.layout.shapes if s.yref == "y domain" and s.layer == "below"]
+    assert len(bands) == len(get_regime_spans(df)) == n
+    assert all(s.xref == "x" for s in bands)
+
+
 def test_importing_charts_pulls_in_neither_streamlit_nor_the_scheduler():
     """
     Guards the reason these tests moved off app.dashboard: importing the chart
