@@ -22,7 +22,7 @@ The app ships as a self-contained Docker image (Streamlit on port **8501**, hard
 |---|---|
 | Frontend / UI | Streamlit (Python) |
 | Charting | Plotly |
-| Containerization | Docker (python:3.11-slim, multi-stage) |
+| Containerization | Docker (python:3.12-slim, multi-stage) |
 | Hosting | Railway (Docker) behind Cloudflare |
 | Domain | btgtraders.com via Namecheap |
 | Market Data | yfinance (Yahoo Finance) |
@@ -131,7 +131,7 @@ Note that `app/dashboard.py` is a top-to-bottom Streamlit script — importing i
 ## Deployment
 
 Key deployment files:
-- `Dockerfile` — multi-stage build, Python 3.11, binds `$PORT` (default 8501)
+- `Dockerfile` — multi-stage build, Python 3.12, serves on port 8501
 - `.dockerignore` — keeps tests, docs, and local artifacts out of the image
 - `.streamlit/config.toml` — headless server config
 
