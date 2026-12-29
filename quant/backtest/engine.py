@@ -1,0 +1,196 @@
+"""
+quant/backtest/engine.py
+────────────────────────
+Hourly long/short portfolio backtester.
+
+Timing (the no-look-ahead contract)
+───────────────────────────────────
+`weights.loc[t]` is a decision made at the CLOSE of the bar that opens at t,
+using only information available by t + 1h. It is executed at the OPEN of the
+next bar. The engine applies that one-bar lag itself; strategies must never
+shift their own weights.
+
+Accounting per bar i
+────────────────────
+  1. Mark to the open:   gap P&L  = Σ q · (open_i − close_{i−1})
+  2. Trade to target:    q_new    = w · equity_at_open / open_i   (assets with a price)
+                         fee      = fee_bps · |Δq| · open_i
+                         slippage = slippage_k · σ_i · |Δq| · open_i
+                         (σ_i = trailing hourly return std known at the decision)
+  3. Hold through bar:   bar P&L  = Σ q_new · (close_i − open_i)
+  4. Funding:            funding  = Σ q_new · close_i · rate_i   (longs pay rate > 0)
+  5. Liquidation check:  equity at each position's adverse extreme (low for
+     longs, high for shorts) vs maintenance margin on gross notional. If
+     breached, everything is closed at those prices and trading stops.
+
+  equity_i − equity_{i−1} = gap + bar P&L − fee − slippage − funding  (exactly)
+
+Funding before an asset's first observed print uses `assumed_funding_per_hour`;
+the result reports what share of funding cost was assumed.
+"""
+
+from dataclasses import dataclass, field
+from typing import Optional
+
+import numpy as np
+import pandas as pd
+
+
+@dataclass
+class BacktestConfig:
+    initial_equity: float = 100_000.0
+    fee_bps: float = 5.0                       # taker fee per side
+    slippage_k: float = 0.1                    # slippage = k × hourly σ × notional
+    max_gross: float = 2.0                     # Σ|w| cap (gross leverage)
+    maintenance_margin: float = 0.05           # of gross notional
+    liquidation_fee_bps: float = 50.0
+    assumed_funding_per_hour: float = 0.0001 / 8   # 0.01% per 8h ≈ 11%/yr
+    vol_lookback: int = 24                     # bars for σ in the slippage model
+    rebalance_band: float = 0.0                # skip trades moving a weight by less than this
+
+
+@dataclass
+class BacktestResult:
+    equity: pd.Series                 # at each bar's close
+    weights: pd.DataFrame             # realised weights after trading, at the open
+    positions: pd.DataFrame           # units held through each bar
+    ledger: pd.DataFrame              # per-bar P&L attribution
+    trades: pd.DataFrame              # one row per (bar, asset) with a fill
+    liquidated_at: Optional[pd.Timestamp] = None
+    assumed_funding_share: float = 0.0
+    config: BacktestConfig = field(default_factory=BacktestConfig)
+
+
+def _align(panel: dict, weights: pd.DataFrame):
+    cols = list(weights.columns)
+    idx = panel["close"].index
+    get = lambda k: panel[k].reindex(index=idx, columns=cols)
+    return idx, cols, get("open"), get("high"), get("low"), get("close")
+
+
+def run_backtest(panel: dict, weights: pd.DataFrame, funding: Optional[pd.DataFrame] = None,
+                 config: Optional[BacktestConfig] = None) -> BacktestResult:
+    """
+    panel   — {"open","high","low","close"}: wide frames (hourly index × asset).
+    weights — target weights by decision time (same index/columns convention).
+              NaN = 0. Rows are executed at the following bar's open.
+    funding — hourly funding rate per asset (rate per hour); NaN → assumed rate.
+    """
+    cfg = config or BacktestConfig()
+    idx, cols, O, Hh, L, C = _align(panel, weights)
+    n, m = len(idx), len(cols)
+
+    w_dec = weights.reindex(index=idx, columns=cols).fillna(0.0).to_numpy()
+    o, h, l, c = (x.to_numpy(dtype="float64") for x in (O, Hh, L, C))
+
+    # Last known close for marking through holes; σ from closes known at decision.
+    c_mark = C.ffill().to_numpy()
+    rets = C.ffill().pct_change(fill_method=None)
+    sigma = rets.rolling(cfg.vol_lookback, min_periods=2).std().fillna(0.0).to_numpy()
+
+    if funding is not None:
+        f_obs = funding.reindex(index=idx, columns=cols).to_numpy(dtype="float64")
+    else:
+        f_obs = np.full((n, m), np.nan)
+    f_is_obs = ~np.isnan(f_obs)
+    f = np.where(f_is_obs, f_obs, cfg.assumed_funding_per_hour)
+
+    fee_rate = cfg.fee_bps / 1e4
+    q = np.zeros(m)
+    equity = cfg.initial_equity
+    prev_mark = np.full(m, np.nan)
+
+    eq_out = np.empty(n)
+    w_out = np.zeros((n, m))
+    q_out = np.zeros((n, m))
+    led = np.zeros((n, 5))           # gap, bar, fee, slippage, funding
+    trades = []
+    funding_assumed = funding_total = 0.0
+    liquidated_at = None
+
+    for i in range(n):
+        # 1. gap P&L from the previous close to this open (or last mark if no open)
+        mark_open = np.where(np.isnan(o[i]), c_mark[i], o[i])
+        mark_open = np.where(np.isnan(mark_open), prev_mark, mark_open)
+        gap = np.nansum(q * (mark_open - prev_mark)) if i else 0.0
+        equity += gap
+
+        # 2. trade to the decision made at the previous bar's close
+        fee = slip = 0.0
+        if liquidated_at is None and i > 0:
+            target = w_dec[i - 1].copy()
+            tradable = ~np.isnan(o[i])
+            target[~tradable & np.isnan(c_mark[i])] = 0.0          # never priced yet
+            gross = np.abs(target).sum()
+            if gross > cfg.max_gross:
+                target *= cfg.max_gross / gross
+            px = np.where(tradable, o[i], 1.0)
+            q_target = np.where(tradable, target * equity / px, q)
+            if cfg.rebalance_band > 0 and equity:
+                current_w = q * px / equity
+                small = np.abs(target - current_w) < cfg.rebalance_band
+                # exits to exactly flat always go through
+                q_target = np.where(small & (target != 0), q, q_target)
+            dq = q_target - q
+            notional = np.abs(dq) * np.where(tradable, o[i], 0.0)
+            fee_v = fee_rate * notional
+            slip_v = cfg.slippage_k * sigma[i - 1] * notional
+            fee, slip = fee_v.sum(), slip_v.sum()
+            equity -= fee + slip
+            for j in np.nonzero(notional > 0)[0]:
+                trades.append((idx[i], cols[j], dq[j], o[i, j], notional[j], fee_v[j], slip_v[j]))
+            q = q_target
+
+        # realised weights right after trading, on equity at the open
+        if equity:
+            w_out[i] = np.where(np.isnan(mark_open), 0.0, q * mark_open) / equity
+
+        # 3. bar P&L, 4. funding
+        close_i = np.where(np.isnan(c[i]), mark_open, c[i])
+        bar = np.nansum(q * (close_i - mark_open))
+        fund_v = q * close_i * f[i]
+        fund_v = np.where(np.isnan(fund_v), 0.0, fund_v)
+        fund = fund_v.sum()
+        held = q != 0
+        funding_total += np.abs(fund_v[held]).sum()
+        funding_assumed += np.abs(fund_v[held & ~f_is_obs[i]]).sum()
+        equity += bar - fund
+
+        # 5. liquidation at the bar's adverse extreme
+        if liquidated_at is None and np.any(held):
+            adverse = np.where(q > 0, np.where(np.isnan(l[i]), close_i, l[i]),
+                               np.where(np.isnan(h[i]), close_i, h[i]))
+            worst_equity = equity - np.nansum(q * (close_i - adverse))
+            gross_worst = np.nansum(np.abs(q) * adverse)
+            if worst_equity <= cfg.maintenance_margin * gross_worst:
+                liq_fee = cfg.liquidation_fee_bps / 1e4 * gross_worst
+                loss = equity - worst_equity
+                bar -= loss
+                fee += liq_fee
+                equity = worst_equity - liq_fee
+                for j in np.nonzero(held)[0]:
+                    trades.append((idx[i], cols[j], -q[j], adverse[j], abs(q[j]) * adverse[j],
+                                   liq_fee * abs(q[j]) * adverse[j] / gross_worst, 0.0))
+                q = np.zeros(m)
+                close_i = adverse
+                liquidated_at = idx[i]
+
+        prev_mark = close_i
+        eq_out[i] = equity
+        q_out[i] = q
+        led[i] = (gap, bar, fee, slip, fund)
+
+    ledger = pd.DataFrame(led, index=idx, columns=["gap_pnl", "bar_pnl", "fees", "slippage", "funding"])
+    ledger["net"] = ledger["gap_pnl"] + ledger["bar_pnl"] - ledger["fees"] - ledger["slippage"] - ledger["funding"]
+    trades_df = pd.DataFrame(trades, columns=["time", "asset", "units", "price", "notional", "fee", "slippage"])
+
+    return BacktestResult(
+        equity=pd.Series(eq_out, index=idx, name="equity"),
+        weights=pd.DataFrame(np.nan_to_num(w_out), index=idx, columns=cols),
+        positions=pd.DataFrame(q_out, index=idx, columns=cols),
+        ledger=ledger,
+        trades=trades_df,
+        liquidated_at=liquidated_at,
+        assumed_funding_share=(funding_assumed / funding_total) if funding_total else 0.0,
+        config=cfg,
+    )

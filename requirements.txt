@@ -14,3 +14,9 @@ scikit-learn==1.10.0
 numpy==2.6.0
 pandas==3.1.2
 apscheduler==3.11.4
+
+# Phase 0 research foundation (quant/). scipy was already installed as a
+# scikit-learn dependency; pinned here because quant/research imports it.
+ccxt==4.6.0
+pyarrow==26.0.1
+scipy==1.18.1
