@@ -20,7 +20,7 @@ from quant.research.walkforward import walk_forward
 
 
 def load_universe(since=None, symbols=SYMBOLS):
-    panel = {f: store.load_panel(symbols, field=f) for f in ("open", "high", "low", "close")}
+    panel = {f: store.load_panel(symbols, field=f) for f in ("open", "high", "low", "close", "volume")}
     start = panel["close"].index.min() if since is None else pd.Timestamp(since, tz="UTC")
     full = pd.date_range(start, panel["close"].index.max(), freq="h", tz="UTC", name="timestamp")
     panel = {k: v.reindex(full) for k, v in panel.items()}

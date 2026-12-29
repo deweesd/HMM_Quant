@@ -134,3 +134,38 @@ def test_rebalance_band_cuts_turnover():
     loose = run_backtest(p, w, config=BacktestConfig(rebalance_band=0.05))
     tight = run_backtest(p, w, config=BacktestConfig(rebalance_band=0.0))
     assert len(loose.trades) < len(tight.trades)
+
+
+# ── HMM port ──────────────────────────────────────────────────────────────────
+
+def test_forward_filter_is_causal_and_normalised():
+    from hmmlearn.hmm import GaussianHMM
+    from quant.research.hmm_regime import forward_filter
+    rng = np.random.default_rng(0)
+    X = np.concatenate([rng.normal(-1, 0.3, (300, 2)), rng.normal(1, 0.3, (300, 2))])
+    m = GaussianHMM(2, random_state=0, n_iter=20).fit(X)
+    p = forward_filter(m, X)
+    assert np.allclose(p.sum(axis=1), 1.0)
+    X2 = X.copy()
+    X2[400:] = -X2[400:]
+    p2 = forward_filter(m, X2)
+    assert np.allclose(p[:400], p2[:400])            # future data never changes the past
+
+
+def test_hmm_regime_weights_are_causal():
+    from quant.research.hmm_regime import HMMRegime
+    p = _panel(n=24 * 120, assets=("A", "B"))
+    rng = np.random.default_rng(5)
+    p["volume"] = pd.DataFrame(rng.uniform(100, 200, p["close"].shape), index=p["close"].index,
+                               columns=p["close"].columns)
+    s = HMMRegime(n_states=3, n_iter=10)
+    train = {k: v.iloc[: 24 * 80] for k, v in p.items()}
+    s.fit(train)
+    base = s.weights(p)
+    cut = 24 * 100
+    p2 = {k: v.copy() for k, v in p.items()}
+    for k in ("close", "high", "low", "open"):
+        p2[k].iloc[cut:] *= 1.7
+    alt = s.weights(p2)
+    pd.testing.assert_frame_equal(base.iloc[:cut], alt.iloc[:cut])
+    assert (base.sum(axis=1) <= 1.0 + 1e-9).all() and (base >= 0).all().all()
