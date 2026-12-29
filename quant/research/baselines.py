@@ -18,9 +18,11 @@ import pandas as pd
 HOURS_PER_YEAR = 8766.0
 
 
-def _daily_decisions(signal: pd.DataFrame, hour: int = 23) -> pd.DataFrame:
-    """Keep the value only at the daily decision bar, then carry it forward."""
+def _daily_decisions(signal: pd.DataFrame, hour: int = 23, weekly: bool = False) -> pd.DataFrame:
+    """Keep the value only at the decision bar (daily, or Sundays if weekly), then carry it forward."""
     keep = signal.index.hour == hour
+    if weekly:
+        keep = keep & (signal.index.dayofweek == 6)
     return signal.where(pd.Series(keep, index=signal.index), np.nan).ffill()
 
 
@@ -46,9 +48,11 @@ class TimeSeriesMomentum:
     name = "ts_momentum"
 
     def __init__(self, lookback_days: int = 30, vol_days: int = 30,
-                 target_vol: float = 0.20, max_weight: float = 0.5, long_only: bool = False):
+                 target_vol: float = 0.20, max_weight: float = 0.5, long_only: bool = False,
+                 weekly: bool = False):
         self.lookback_days, self.vol_days = lookback_days, vol_days
         self.target_vol, self.max_weight, self.long_only = target_vol, max_weight, long_only
+        self.weekly = weekly
 
     def fit(self, panel, funding=None):
         pass
@@ -66,4 +70,4 @@ class TimeSeriesMomentum:
         # the target when assets co-move (crypto does) — conservative.
         raw = sign * (self.target_vol / vol).div(np.sqrt(n_live), axis=0)
         w = raw.clip(-self.max_weight, self.max_weight)
-        return _daily_decisions(w).fillna(0.0)
+        return _daily_decisions(w, weekly=self.weekly).fillna(0.0)

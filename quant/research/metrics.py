@@ -61,6 +61,30 @@ def summary(equity: pd.Series, weights: Optional[pd.DataFrame] = None,
     return out
 
 
+def block_bootstrap(daily_returns: pd.Series, n_paths: int = 2000, block: int = 20,
+                    horizon: Optional[int] = None, seed: int = 0) -> pd.DataFrame:
+    """
+    Resample daily returns in contiguous blocks (keeps volatility clustering
+    and short-run autocorrelation) to get a distribution of outcomes rather
+    than the single path history happened to take.
+
+    Returns one row per path: cagr_pct, sharpe, max_drawdown_pct.
+    """
+    r = pd.Series(daily_returns).dropna().to_numpy()
+    T = horizon or len(r)
+    rng = np.random.default_rng(seed)
+    n_blocks = int(np.ceil(T / block))
+    starts = rng.integers(0, len(r) - block + 1, size=(n_paths, n_blocks))
+    paths = np.stack([np.concatenate([r[s:s + block] for s in row])[:T] for row in starts])
+    eq = np.cumprod(1 + paths, axis=1)
+    years = T / 365.0
+    cagr = np.where(eq[:, -1] > 0, eq[:, -1] ** (1 / years) - 1, -1.0)
+    sd = paths.std(axis=1)
+    sharpe = np.where(sd > 0, paths.mean(axis=1) / sd * np.sqrt(365), 0.0)
+    mdd = (eq / np.maximum.accumulate(eq, axis=1) - 1).min(axis=1)
+    return pd.DataFrame({"cagr_pct": 100 * cagr, "sharpe": sharpe, "max_drawdown_pct": 100 * mdd})
+
+
 def deflated_sharpe_ratio(returns: pd.Series, n_trials: int = 1,
                           trial_sharpe_var: Optional[float] = None) -> float:
     """

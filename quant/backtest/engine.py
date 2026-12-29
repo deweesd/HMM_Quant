@@ -19,6 +19,9 @@ Accounting per bar i
                          (σ_i = trailing hourly return std known at the decision)
   3. Hold through bar:   bar P&L  = Σ q_new · (close_i − open_i)
   4. Funding:            funding  = Σ q_new · close_i · rate_i   (longs pay rate > 0)
+  2b. Path-dependent risk (optional): the drawdown brake scales targets by
+     the account's drawdown at the previous close; the circuit breaker
+     flattens and stays flat for a cooldown after a fast loss.
   5. Liquidation check:  equity at each position's adverse extreme (low for
      longs, high for shorts) vs maintenance margin on gross notional. If
      breached, everything is closed at those prices and trading stops.
@@ -47,6 +50,16 @@ class BacktestConfig:
     assumed_funding_per_hour: float = 0.0001 / 8   # 0.01% per 8h ≈ 11%/yr
     vol_lookback: int = 24                     # bars for σ in the slippage model
     rebalance_band: float = 0.0                # skip trades moving a weight by less than this
+    # Drawdown brake: full size above −dd_brake_start; linearly down to
+    # dd_brake_floor × size at −dd_brake_full; floor beyond. None = off.
+    dd_brake_start: Optional[float] = None
+    dd_brake_full: float = 0.30
+    dd_brake_floor: float = 0.25
+    # Circuit breaker: if equity falls more than cb_loss over cb_window bars,
+    # go flat for cb_cooldown bars. None = off.
+    cb_loss: Optional[float] = None
+    cb_window: int = 24
+    cb_cooldown: int = 72
 
 
 @dataclass
@@ -58,6 +71,7 @@ class BacktestResult:
     trades: pd.DataFrame              # one row per (bar, asset) with a fill
     liquidated_at: Optional[pd.Timestamp] = None
     assumed_funding_share: float = 0.0
+    circuit_breaker_trips: int = 0
     config: BacktestConfig = field(default_factory=BacktestConfig)
 
 
@@ -103,7 +117,10 @@ def run_backtest(panel: dict, weights: pd.DataFrame, funding: Optional[pd.DataFr
     eq_out = np.empty(n)
     w_out = np.zeros((n, m))
     q_out = np.zeros((n, m))
-    led = np.zeros((n, 5))           # gap, bar, fee, slippage, funding
+    led = np.zeros((n, 6))           # gap, bar, fee, slippage, funding, risk_scale
+    peak = equity
+    flat_until = -1
+    cb_trips = 0
     trades = []
     funding_assumed = funding_total = 0.0
     liquidated_at = None
@@ -119,6 +136,24 @@ def run_backtest(panel: dict, weights: pd.DataFrame, funding: Optional[pd.DataFr
         fee = slip = 0.0
         if liquidated_at is None and i > 0:
             target = w_dec[i - 1].copy()
+            scale = 1.0
+            prev_eq = eq_out[i - 1]
+            peak = max(peak, prev_eq)
+            if cfg.dd_brake_start is not None and peak > 0:
+                dd = 1.0 - prev_eq / peak
+                if dd > cfg.dd_brake_start:
+                    frac = min(1.0, (dd - cfg.dd_brake_start) / max(cfg.dd_brake_full - cfg.dd_brake_start, 1e-9))
+                    scale = 1.0 - frac * (1.0 - cfg.dd_brake_floor)
+            if cfg.cb_loss is not None:
+                if i > flat_until and i > cfg.cb_window:
+                    ref = eq_out[i - 1 - cfg.cb_window]
+                    if ref > 0 and prev_eq / ref - 1.0 < -cfg.cb_loss:
+                        flat_until = i + cfg.cb_cooldown
+                        cb_trips += 1
+                if i <= flat_until:
+                    scale = 0.0
+            target *= scale
+            led[i, 5] = scale
             tradable = ~np.isnan(o[i])
             target[~tradable & np.isnan(c_mark[i])] = 0.0          # never priced yet
             gross = np.abs(target).sum()
@@ -178,9 +213,11 @@ def run_backtest(panel: dict, weights: pd.DataFrame, funding: Optional[pd.DataFr
         prev_mark = close_i
         eq_out[i] = equity
         q_out[i] = q
-        led[i] = (gap, bar, fee, slip, fund)
+        led[i, :5] = (gap, bar, fee, slip, fund)
+        if i == 0:
+            led[i, 5] = 1.0             # nothing to scale before the first decision
 
-    ledger = pd.DataFrame(led, index=idx, columns=["gap_pnl", "bar_pnl", "fees", "slippage", "funding"])
+    ledger = pd.DataFrame(led, index=idx, columns=["gap_pnl", "bar_pnl", "fees", "slippage", "funding", "risk_scale"])
     ledger["net"] = ledger["gap_pnl"] + ledger["bar_pnl"] - ledger["fees"] - ledger["slippage"] - ledger["funding"]
     trades_df = pd.DataFrame(trades, columns=["time", "asset", "units", "price", "notional", "fee", "slippage"])
 
@@ -192,5 +229,6 @@ def run_backtest(panel: dict, weights: pd.DataFrame, funding: Optional[pd.DataFr
         trades=trades_df,
         liquidated_at=liquidated_at,
         assumed_funding_share=(funding_assumed / funding_total) if funding_total else 0.0,
+        circuit_breaker_trips=cb_trips,
         config=cfg,
     )
