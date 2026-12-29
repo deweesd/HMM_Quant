@@ -202,7 +202,11 @@ def run_backtest(panel: dict, weights: pd.DataFrame, funding: Optional[pd.DataFr
                 loss = equity - worst_equity
                 bar -= loss
                 fee += liq_fee
-                equity = worst_equity - liq_fee
+                # A liquidated account goes to zero, not below: the exchange's
+                # insurance fund absorbs any shortfall (cross margin).
+                new_equity = max(worst_equity - liq_fee, 0.0)
+                bar += new_equity - (worst_equity - liq_fee)    # deficit covered by insurance fund
+                equity = new_equity
                 for j in np.nonzero(held)[0]:
                     trades.append((idx[i], cols[j], -q[j], adverse[j], abs(q[j]) * adverse[j],
                                    liq_fee * abs(q[j]) * adverse[j] / gross_worst, 0.0))

@@ -27,15 +27,19 @@ All overlays are causal, checked by perturbation tests. The engine controls use 
 
 ## Results
 
+> **Corrected 2026-12-29** after data cleaning was added (see [RESULTS_2017_2018.md](RESULTS_2017_2018.md)):
+> 5 bars removed or clipped in 2019–2026, mostly XRP at the July 2023 fallback join. Figures below
+> are from the cleaned data; conclusions are unchanged.
+
 | Variant | CAGR | Vol | Sharpe | Max DD | Turnover/yr | Fees + slippage | DSR |
 |---|---|---|---|---|---|---|---|
-| V0 trend, daily (pre-registered) | 44.0% | 42.1% | 1.08 | −48.6% | 94× | $142.8k | 0.75 |
-| V1 + weekly + smoothing | 34.2% | 40.0% | 0.94 | −49.8% | 55× | $37.4k | 0.64 |
-| V2 + portfolio vol target | 18.3% | 21.3% | 0.90 | −34.8% | 46× | $28.3k | 0.60 |
-| V3 + limits + ES cap | 18.2% | 21.2% | 0.89 | −34.7% | 46× | $27.5k | 0.60 |
-| **V4 + DD brake + circuit breaker** | 16.1% | 17.0% | 0.96 | **−28.0%** | 31× | $18.1k | 0.66 |
+| V0 trend, daily (pre-registered) | 44.0% | 42.0% | 1.08 | −47.5% | 94× | $142.7k | 0.75 |
+| V1 + weekly + smoothing | 31.5% | 39.9% | 0.89 | −52.0% | 55× | $35.9k | 0.60 |
+| V2 + portfolio vol target | 16.8% | 21.0% | 0.84 | −38.1% | 46× | $27.5k | 0.56 |
+| V3 + limits + ES cap | 16.6% | 20.9% | 0.84 | −38.1% | 46× | $26.8k | 0.55 |
+| **V4 + DD brake + circuit breaker** | 15.0% | 16.6% | 0.92 | **−29.6%** | 30× | $17.0k | 0.63 |
 | **EW long + full risk stack** | 20.8% | 17.8% | **1.15** | **−24.1%** | 10× | $1.0k | 0.80 |
-| EW long (benchmark, no risk) | 77.0% | 79.6% | 1.12 | −79.4% | 33× | $21.2k | 0.78 |
+| EW long (benchmark, no risk) | 74.6% | 79.4% | 1.10 | −79.4% | 33× | $20.3k | 0.76 |
 
 **Crisis windows** (return over the window):
 
@@ -50,19 +54,19 @@ All overlays are causal, checked by perturbation tests. The engine controls use 
 
 | | Sharpe p5 / p50 / p95 | 1y max DD p5 / p50 | P(losing year) | P(1y DD < −40%) |
 |---|---|---|---|---|
-| V0 trend daily | −0.61 / 1.11 / 2.76 | −46% / −26% | 19% | 11% |
-| V4 full trend stack | −0.72 / 1.05 / 2.61 | −23% / −12% | 18% | **0%** |
+| V0 trend daily | −0.60 / 1.11 / 2.74 | −45% / −26% | 19% | 10% |
+| V4 full trend stack | −0.76 / 1.00 / 2.60 | −24% / −12% | 19% | **0%** |
 | EW + full risk stack | −0.70 / 1.13 / 3.03 | −25% / −13% | 19% | **0%** |
-| EW benchmark | −0.50 / 1.16 / 2.96 | −74% / −49% | 25% | **70%** |
+| EW benchmark | −0.52 / 1.13 / 2.94 | −74% / −49% | 25% | **70%** |
 
 ## Findings
 
-1. **Risk control reshapes outcomes without adding edge.** Sharpe stays in a 0.9–1.15 band across
-   every variant, but the worst outcomes shrink dramatically. Max drawdown falls from −49% to −28%
+1. **Risk control reshapes outcomes without adding edge.** Sharpe stays in a 0.84–1.15 band across
+   every variant, but the worst outcomes shrink dramatically. Max drawdown falls from −47% to −30%
    (trend) and from −79% to −24% (equal weight). The chance of a 40%+ drawdown within a year falls
    from 70% to 0% for equal weight.
 2. **Turnover control pays for itself in costs, not Sharpe.** Weekly decisions with smoothing cut
-   fees and slippage by 74% ($143k → $37k) but lost some signal (Sharpe 1.08 → 0.94).
+   fees and slippage by 75% ($143k → $36k) but lost some signal (Sharpe 1.08 → 0.89).
 3. **The portfolio vol target does most of the work.** At these settings the ES cap and position
    limits barely bind (V2 ≈ V3), and the circuit breaker tripped 0–1 times. They stay in as
    backstops for gap moves, not as active controls.
@@ -90,8 +94,7 @@ perps with funding, liquidation and walk-forward in one place, and ours is cover
 
 ## Next
 
-- **A one-shot test on untouched 2017–2018 data** (BTC/ETH/LTC; includes the ~80% 2018 crash).
-  Configurations V4 and EW + risk stack would be frozen and pre-registered before running. It is
-  the only remaining unused history, and the right place to judge long bias in a bear market.
+- ~~A one-shot test on untouched 2017–2018 data~~: done, both candidates passed. See
+  [RESULTS_2017_2018.md](RESULTS_2017_2018.md).
 - Phase 2 allocation with skfolio (HRP / risk budgeting vs. the current equal-risk weighting).
 - Hold long exposure as spot where possible; perp funding cost the risk-managed long book ~$34k.

@@ -13,14 +13,23 @@ import numpy as np
 import pandas as pd
 
 from quant.backtest.engine import BacktestConfig
-from quant.data import store
+from quant.data import quality, store
 from quant.data.universe import SYMBOLS
 from quant.research.baselines import EqualWeightLong, TimeSeriesMomentum
 from quant.research.walkforward import walk_forward
 
 
-def load_universe(since=None, symbols=SYMBOLS):
-    panel = {f: store.load_panel(symbols, field=f) for f in ("open", "high", "low", "close", "volume")}
+def load_universe(since=None, symbols=SYMBOLS, clean=True):
+    """Hourly OHLCV panel + funding. With clean=True, venue faults are removed
+    first (quality.clean_ohlcv): corrupt spike candles dropped, absurd wicks clipped."""
+    frames = {}
+    for s in symbols:
+        df = store.read(store.OHLCV, s)
+        if df.empty:
+            continue
+        frames[s] = quality.clean_ohlcv(df)[0] if clean else df
+    panel = {f: pd.DataFrame({s: d[f] for s, d in frames.items()}).sort_index()
+             for f in ("open", "high", "low", "close", "volume")}
     start = panel["close"].index.min() if since is None else pd.Timestamp(since, tz="UTC")
     full = pd.date_range(start, panel["close"].index.max(), freq="h", tz="UTC", name="timestamp")
     panel = {k: v.reindex(full) for k, v in panel.items()}

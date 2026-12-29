@@ -58,6 +58,11 @@ def main(argv=None) -> int:
                           config=BacktestConfig(**cfg), n_trials=N_TRIALS)
         bt = wf.backtest
         eq = bt.equity[bt.equity.index >= wf.folds[0].test_start]
+        # Sanity: no hourly equity move above 50% at ≤2× gross unless the data is broken.
+        worst = eq.pct_change().abs().max()
+        if bt.liquidated_at is None and worst > 0.5:
+            raise RuntimeError(f"{label}: implausible hourly equity move {worst:.0%} at "
+                               f"{eq.pct_change().abs().idxmax()} — check data quality")
         curves[label] = eq
         res[label] = {"full": _period(eq, wf.folds[0].test_start.strftime("%Y-%m-%d")),
                       "2017": _period(eq, wf.folds[0].test_start.strftime("%Y-%m-%d"), "2018-01-01"),

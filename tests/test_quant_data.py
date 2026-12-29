@@ -208,3 +208,52 @@ def test_update_fills_primary_holes_from_fallback_and_tags_source(monkeypatch):
     assert len(df) == 300 and out["ohlcv_added"] == 300     # bar 299 closes exactly at "now"
     assert (df["source"].iloc[100:200] == "back").all()
     assert (df["source"].iloc[:100] == "prim").all()
+
+
+# ── cleaning ──────────────────────────────────────────────────────────────────
+
+def _bars(closes, opens=None, lows=None, highs=None, vols=None):
+    n = len(closes)
+    idx = pd.date_range("2024-01-01", periods=n, freq="h", tz="UTC")
+    o = opens or [closes[0]] + closes[:-1]
+    df = pd.DataFrame({"open": o, "close": closes}, index=idx, dtype="float64")
+    df["low"] = lows or df[["open", "close"]].min(axis=1)
+    df["high"] = highs or df[["open", "close"]].max(axis=1)
+    df["volume"] = vols or [100.0] * n
+    return df
+
+
+def test_clean_drops_spike_candle_that_reverts():
+    closes = [100.0] * 10 + [320.0] + [100.0] * 10
+    opens = [100.0] * 21                         # next bar reopens at the old level
+    d, rep = quality.clean_ohlcv(_bars(closes, opens=opens))
+    assert rep["spike_bars"] == 1 and len(d) == 20 and d["close"].max() == 100.0
+
+
+def test_clean_keeps_a_genuine_large_move_that_holds():
+    closes = [100.0] * 10 + [140.0] * 10         # +40% and it stays there
+    d, rep = quality.clean_ohlcv(_bars(closes))
+    assert rep["spike_bars"] == 0 and len(d) == 20
+
+
+def test_clean_clips_flash_crash_wick():
+    closes = [300.0] * 5
+    lows = [300.0, 300.0, 0.10, 300.0, 300.0]
+    d, rep = quality.clean_ohlcv(_bars(closes, lows=lows))
+    assert rep["clipped_wicks"] == 1 and d["low"].min() == pytest.approx(150.0)
+
+
+def test_clean_drops_volume_anomaly_candle():
+    n = 24 * 10
+    closes = [100.0] * n + [91.0] + [100.0] * 5
+    opens = [100.0] * (n + 6)
+    vols = [100.0] * n + [100_000.0] + [100.0] * 5
+    d, rep = quality.clean_ohlcv(_bars(closes, opens=opens, vols=vols))
+    assert rep["spike_bars"] == 1
+
+
+def test_clean_drops_bar_with_nonsense_open_after_outage():
+    closes = [1180.0] * 5 + [1178.0] + [1180.0] * 5
+    opens = [1180.0] * 5 + [0.06] + [1180.0] * 5
+    d, rep = quality.clean_ohlcv(_bars(closes, opens=opens, lows=[1180.0] * 5 + [0.06] + [1180.0] * 5))
+    assert rep["spike_bars"] == 1 and d["open"].min() > 1000

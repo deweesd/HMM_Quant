@@ -136,3 +136,13 @@ def test_no_look_ahead_perturbing_the_future_never_changes_the_past():
     # Everything strictly before the cut is identical.
     pd.testing.assert_series_equal(base.equity.iloc[:cut], alt.equity.iloc[:cut])
     pd.testing.assert_frame_equal(base.positions.iloc[:cut], alt.positions.iloc[:cut])
+
+
+def test_liquidated_account_is_floored_at_zero():
+    closes = [100.0] * 10 + [30.0] * 10          # −70% gap at 2× long: equity would go negative
+    p = _panel({"A": closes}, spread=0.0)
+    w = pd.DataFrame({"A": 2.0}, index=p["close"].index)
+    res = run_backtest(p, w, config=BacktestConfig(max_gross=2.0, **FREE))
+    assert res.liquidated_at is not None
+    assert res.equity.min() == 0.0
+    assert np.allclose(res.equity.diff().iloc[1:], res.ledger["net"].iloc[1:])
