@@ -113,7 +113,7 @@ def test_is_persistent_false_for_temp_dir(monkeypatch):
     import tempfile as tf
 
     import pipeline.cache as cache_mod
-    monkeypatch.setenv("CACHE_DIR", os.path.join(tf.gettempdir(), "hmm_quant_cache"))
+    monkeypatch.setenv("CACHE_DIR", os.path.join(tf.gettempdir(), "cryptoforecasttool_cache"))
     assert cache_mod.is_persistent() is False
 
 
@@ -135,7 +135,7 @@ def test_is_persistent_false_when_cache_dir_is_inside_temp_root(tmp_path, monkey
 
     import pipeline.cache as cache_mod
     monkeypatch.setattr(tf, "gettempdir", lambda: str(tmp_path / "tmproot"))
-    monkeypatch.setenv("CACHE_DIR", str(tmp_path / "tmproot" / "hmm_quant_cache"))
+    monkeypatch.setenv("CACHE_DIR", str(tmp_path / "tmproot" / "cryptoforecasttool_cache"))
 
     assert cache_mod.is_persistent() is False
 

@@ -87,7 +87,7 @@ def _fallback_dir() -> str:
     if os.name != "nt" and os.path.isdir(_VOLUME_PATH) and os.access(_VOLUME_PATH, os.W_OK):
         _fallback_dir_cache = os.path.join(_VOLUME_PATH, "cache")
     else:
-        _fallback_dir_cache = os.path.join(tempfile.gettempdir(), "hmm_quant_cache")
+        _fallback_dir_cache = os.path.join(tempfile.gettempdir(), "cryptoforecasttool_cache")
 
     return _fallback_dir_cache
 

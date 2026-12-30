@@ -2,7 +2,7 @@
 
 ## Overview
 
-HMM_Quant uses a Hidden Markov Model (HMM) to detect latent market regimes in hourly crypto price data, then generates trade signals when multiple technical indicators confirm the regime.
+The v1 dashboard (cryptoforecasttool, formerly HMM_Quant) uses a Hidden Markov Model (HMM) to detect latent market regimes in hourly crypto price data, then generates trade signals when multiple technical indicators confirm the regime.
 
 **Tickers:** BTC-USD, ETH-USD, SOL-USD, ADA-USD
 **Data:** Hourly OHLCV via yfinance (up to 730 calendar days)

@@ -30,7 +30,7 @@ def data_dir() -> str:
         return env
     if os.name != "nt" and os.path.isdir("/data") and os.access("/data", os.W_OK):
         return "/data/quant"
-    return os.path.join(tempfile.gettempdir(), "hmm_quant_data")
+    return os.path.join(tempfile.gettempdir(), "cryptoforecasttool_data")
 
 
 def _path(dataset: str, symbol: str) -> str:

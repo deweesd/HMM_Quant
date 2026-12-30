@@ -64,8 +64,8 @@ def _configure_logging() -> None:
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     for name in ("pipeline", "strategy", "models"):
         lg = logging.getLogger(name)
-        if not any(getattr(h, "_hmm_quant", False) for h in lg.handlers):
-            handler._hmm_quant = True
+        if not any(getattr(h, "_cft_handler", False) for h in lg.handlers):
+            handler._cft_handler = True
             lg.addHandler(handler)
         lg.setLevel(logging.INFO)
         lg.propagate = False
@@ -789,7 +789,7 @@ st.markdown("""
   <span class="btg-alpha-text">
     <strong>Work in progress.</strong> This build may contain bugs, incomplete features, or breaking changes.
     Want to contribute or follow development?
-    <a href="https://github.com/deweesd/HMM_Quant" target="_blank"
+    <a href="https://github.com/deweesd/cryptoforecasttool" target="_blank"
        style="color:#FCDD09;text-decoration:none;">Branch off&nbsp;main on GitHub →</a>
   </span>
   <button class="btg-alpha-close" onclick="document.getElementById('btgAlphaBanner').style.display='none'"
@@ -1086,7 +1086,7 @@ Unlike simple rules (e.g. "RSI > 70 = overbought"), an HMM:
 > the bar that just closed rather than forecasting the next one. Measured
 > forward returns after a LONG signal are not statistically distinguishable from
 > zero, and are negative on BTC. See
-> [docs/CURRENT_STATUS_BUILD.md](https://github.com/deweesd/HMM_Quant/blob/main/docs/CURRENT_STATUS_BUILD.md)
+> [docs/CURRENT_STATUS_BUILD.md](https://github.com/deweesd/cryptoforecasttool/blob/main/docs/CURRENT_STATUS_BUILD.md)
 > for the full analysis. Treat the signals here as a research artefact, not an edge.
 
 ### Implementation

@@ -3,7 +3,7 @@
 ## Folder Structure
 
 ```
-HMM_Quant/
+cryptoforecasttool/
 ├── pipeline/          # Data acquisition, feature engineering, caching
 │   ├── download.py    # OHLCV fetch from yfinance
 │   ├── features.py    # Returns, Range, Vol_Change + IQR clipping

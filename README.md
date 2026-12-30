@@ -1,6 +1,6 @@
-# HMM_Quant
+# cryptoforecasttool
 
-Regime-based crypto trading dashboard powered by Hidden Markov Models.
+Systematic crypto forecasting and trading research tool. The live dashboard (v1) runs the original HMM regime model; the `quant/` package is the v2 research foundation (point-in-time data, long/short backtester, risk stack, walk-forward validation). See `docs/PHASE0_DESIGN.md`.
 
 Detects latent market regimes in hourly BTC, ETH, SOL, and ADA data using a 6-state GaussianHMM, then generates trade signals when 8 of 10 technical confirmation signals align with a Bull regime. Includes a live dashboard with regime detection, signal display, and backtesting.
 
@@ -53,8 +53,8 @@ streamlit run app/dashboard.py
 The app is also fully containerized for local Docker use:
 
 ```bash
-docker build -t hmm-quant .
-docker run -p 8501:8501 hmm-quant
+docker build -t cryptoforecasttool .
+docker run -p 8501:8501 cryptoforecasttool
 # Visit http://localhost:8501
 ```
 
@@ -63,7 +63,7 @@ docker run -p 8501:8501 hmm-quant
 ## Project Structure
 
 ```
-HMM_Quant/
+cryptoforecasttool/
 ├── app/           # Streamlit dashboard, charts, metrics, CSS design system
 ├── pipeline/      # Data download, feature engineering, cache, scheduler
 ├── models/        # GaussianHMM regime detection
@@ -136,8 +136,8 @@ Key deployment files:
 - `.streamlit/config.toml` — headless server config
 
 ```bash
-docker build -t hmm-quant .
-docker run -p 8501:8501 -e CACHE_DIR=/data/cache -v hmm-cache:/data/cache hmm-quant
+docker build -t cryptoforecasttool .
+docker run -p 8501:8501 -e CACHE_DIR=/data/cache -v cft-cache:/data/cache cryptoforecasttool
 ```
 
 > `.streamlit/config.toml` currently sets `enableCORS = false` and `enableXsrfProtection = false`. These were workarounds for the old host's proxy. Re-enable both unless the replacement host demonstrably needs them off.
