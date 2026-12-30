@@ -25,8 +25,9 @@ Binance and Bybit return HTTP 451/403 to US IPs and are not used.
 | ADA | Coinbase | 2021-03 | Hyperliquid | 2023-10 |
 | DOGE | Coinbase | 2021-06 | Hyperliquid | 2023-05 |
 | SOL | Coinbase | 2021-06 | Hyperliquid | 2023-05 |
-| BNB | Binance.US `BNB/USD` | 2019-09 | Hyperliquid | 2023-05 |
-| TRX | Binance.US `TRX/USD` | 2022-04 | Hyperliquid | 2023-08 |
+| BNB | Binance.US `BNB/USD` until 2022, then OKX `BNB/USDT` (Binance.US became untraded) | 2019-09 | Hyperliquid | 2023-05 |
+| TRX | OKX `TRX/USDT` (Binance.US TRX had a 3-year hole and ~40% zero-volume bars) | 2022-04 | Hyperliquid | 2023-08 |
+| XRP gap | Bitstamp `XRP/USD` fills Coinbase's 2021-01 → 2023-07 delisting | | | |
 
 **Spot as perp proxy.** Perpetuals are anchored to spot by funding; the basis is typically a few basis points, which is small next to fees and slippage. Backtests use spot prices plus funding cash flows.
 

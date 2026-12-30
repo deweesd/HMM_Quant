@@ -11,6 +11,11 @@ price: funding anchors the two, and the basis is small next to trading costs.
 `history_start` is the first hourly bar the price exchange serves (measured
 2026-12-29). The fetcher starts there instead of probing empty windows.
 
+`segments` switch source by date: ((exchange, symbol, start, end), ...), end
+exclusive, None = open-ended. Used when the best venue changes over time:
+  BNB — Binance.US BNB/USD was liquid 2019–2022 but nearly untraded by 2025
+        (median ~1 BNB/hour, 22% zero-volume bars); OKX BNB/USDT from 2023.
+
 `fallbacks` fill holes in the primary source (≥ 24h). Known holes:
   XRP — Coinbase delisted it during the SEC case, 2021-01 → 2023-07 (Bitstamp fills)
   BNB — Binance.US USD pairs went dark 2023-07 → 2025-02 (OKX fills)
@@ -30,6 +35,11 @@ class Asset:
     funding_exchange: str = "hyperliquid"
     funding_interval_hours: float = 1.0   # Hyperliquid pays funding hourly
     fallbacks: tuple = ()                 # ((exchange_id, symbol), ...) for holes
+    segments: tuple = ()                  # ((exchange_id, symbol, start, end|None), ...)
+
+    def price_segments(self) -> tuple:
+        """Dated (exchange, symbol, start, end) sources; one open segment if none configured."""
+        return self.segments or ((self.price_exchange, self.price_symbol, self.history_start, None),)
 
     @property
     def funding_symbol(self) -> str:
@@ -39,7 +49,10 @@ class Asset:
 UNIVERSE: tuple = (
     Asset("BTC",  "coinbase",  "BTC/USD",  "2017-01-01"),
     Asset("ETH",  "coinbase",  "ETH/USD",  "2017-01-01"),
-    Asset("BNB",  "binanceus", "BNB/USD",  "2019-09-18", fallbacks=(("okx", "BNB/USDT"),)),
+    Asset("BNB",  "okx",       "BNB/USDT", "2019-09-18",
+          segments=(("binanceus", "BNB/USD", "2019-09-18", "2023-01-01"),
+                    ("okx", "BNB/USDT", "2023-01-01", None)),
+          fallbacks=(("okx", "BNB/USDT"), ("binanceus", "BNB/USD"))),
     Asset("XRP",  "coinbase",  "XRP/USD",  "2019-02-26", fallbacks=(("bitstamp", "XRP/USD"),)),
     Asset("SOL",  "coinbase",  "SOL/USD",  "2021-06-17"),
     Asset("TRX",  "okx",       "TRX/USDT", "2022-04-01"),

@@ -40,7 +40,7 @@ def tmp_store(tmp_path, monkeypatch):
 def test_universe_is_the_agreed_ten():
     assert SYMBOLS == ("BTC", "ETH", "BNB", "XRP", "SOL", "TRX", "DOGE", "LINK", "ADA", "LTC")
     assert all(a.funding_symbol.endswith("/USDC:USDC") for a in UNIVERSE)
-    assert get_asset("bnb").price_exchange == "binanceus"
+    assert get_asset("bnb").price_exchange == "okx"          # Binance.US only for pre-2023 history
     with pytest.raises(KeyError):
         get_asset("HYPE")
 
@@ -257,3 +257,33 @@ def test_clean_drops_bar_with_nonsense_open_after_outage():
     opens = [1180.0] * 5 + [0.06] + [1180.0] * 5
     d, rep = quality.clean_ohlcv(_bars(closes, opens=opens, lows=[1180.0] * 5 + [0.06] + [1180.0] * 5))
     assert rep["spike_bars"] == 1 and d["open"].min() > 1000
+
+
+# ── dated source segments ─────────────────────────────────────────────────────
+
+def test_segments_switch_source_by_date_and_resume_incrementally(monkeypatch):
+    import quant.data.sources as src
+    from quant.data.universe import Asset
+    now = {"ms": T0 + 300 * H}
+    monkeypatch.setattr(src, "_now_ms", lambda: now["ms"])
+    old, new = FakeExchange(n=2000), FakeExchange(n=2000)
+    cut = pd.Timestamp(T0 + 100 * H, unit="ms", tz="UTC")
+    asset = Asset("SEG", "new", "S/USDT", "2024-01-01",
+                  segments=(("old", "S/USD", "2024-01-01", str(cut)), ("new", "S/USDT", str(cut), None)))
+    ex = {"old": old, "new": new, "hyperliquid": new}
+    update_asset(asset, exchanges=ex)
+    df = store.read(store.OHLCV, "SEG")
+    assert len(df) == 300 and not df.index.duplicated().any()
+    assert (df.loc[df.index < cut, "source"] == "old").all()
+    assert (df.loc[df.index >= cut, "source"] == "new").all()
+    calls_old = old.calls
+    now["ms"] += 10 * H
+    out = update_asset(asset, exchanges=ex)
+    assert out["ohlcv_added"] == 10 and old.calls == calls_old      # closed segment not re-fetched
+
+
+def test_bnb_uses_okx_after_2023():
+    from quant.data.universe import get_asset
+    segs = get_asset("BNB").price_segments()
+    assert segs[0][:2] == ("binanceus", "BNB/USD") and segs[-1][:2] == ("okx", "BNB/USDT")
+    assert segs[-1][3] is None

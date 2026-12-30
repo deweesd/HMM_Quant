@@ -11,6 +11,11 @@ train, 24h embargo, 90-day test. Costs: 5 bps fee, 0.1σ slippage, real Hyperliq
 > [RESULTS_2017_2018.md](RESULTS_2017_2018.md)). This is a bug-fix re-run of the same frozen study, not
 > a new test. Figures below are corrected; **the verdict is unchanged** (holdout Sharpe 0.49 both times).
 
+> **Data note, 2026-12-30:** these results used Binance.US for BNB in 2025–26, which by then was
+> nearly untraded (median ~1 BNB/hour). BNB now comes from OKX from 2023 on. The study is not re-run:
+> BNB is 1 of 10 assets, the holdout verdict was decided on the recorded run, and re-running would look at
+> the spent holdout again. New studies use the OKX series.
+
 ## Headline
 
 | Strategy | Dev Sharpe (2020–24) | **Holdout Sharpe (2025–26)** | Holdout CAGR | Holdout MaxDD | Holdout turnover/yr |

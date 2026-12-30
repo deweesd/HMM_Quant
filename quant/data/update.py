@@ -73,13 +73,22 @@ def update_asset(asset: Asset, since: Optional[str] = None,
         return exchanges[eid]
 
     t0 = time.perf_counter()
-    first_px = max(pd.Timestamp(asset.history_start, tz="UTC"),
-                   pd.Timestamp(since, tz="UTC")) if since else pd.Timestamp(asset.history_start, tz="UTC")
-    px = fetch_ohlcv_range(ex(asset.price_exchange), asset.price_symbol, "1h",
-                           since=_start(store.OHLCV, asset.symbol, str(first_px)))
-    px["available_at"] = px.index + pd.Timedelta(hours=1)
-    px["source"] = asset.price_exchange
-    added_px = store.upsert(store.OHLCV, asset.symbol, px)
+    added_px = 0
+    stored = store.read(store.OHLCV, asset.symbol).index
+    for ex_id, sym, seg_start, seg_end in asset.price_segments():
+        lo = pd.Timestamp(seg_start, tz="UTC")
+        if since:
+            lo = max(lo, pd.Timestamp(since, tz="UTC"))
+        hi = pd.Timestamp(seg_end, tz="UTC") if seg_end else None
+        # Resume after the last bar already stored inside this segment.
+        inside = stored[(stored >= lo) & ((stored < hi) if hi is not None else True)]
+        start = inside[-1] + pd.Timedelta(hours=1) if len(inside) else lo
+        if hi is not None and start >= hi - pd.Timedelta(hours=1):
+            continue                                    # segment already complete
+        px = fetch_ohlcv_range(ex(ex_id), sym, "1h", since=start, until=hi)
+        px["available_at"] = px.index + pd.Timedelta(hours=1)
+        px["source"] = ex_id
+        added_px += store.upsert(store.OHLCV, asset.symbol, px)
     added_px += fill_holes(asset, ex)
 
     first_f = max(pd.Timestamp(FUNDING_HISTORY_START, tz="UTC"),
