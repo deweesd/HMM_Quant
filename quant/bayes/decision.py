@@ -27,7 +27,8 @@ def decide(mean, scale, dof, cost: float = 0.0, threshold: float = 0.6,
     p_up = 1.0 - stats.t.cdf((cost - mean) / scale, dof)
     p_down = stats.t.cdf((-cost - mean) / scale, dof)
     signal = np.where(p_up >= threshold, 1, np.where(p_down >= threshold, -1, 0))
-    var = scale ** 2 * np.where(dof > 2, dof / (dof - 2), np.inf)
+    with np.errstate(divide="ignore", invalid="ignore"):     # dof ≤ 2 → infinite variance → size 0
+        var = scale ** 2 * np.where(dof > 2, dof / (dof - 2), np.inf)
     edge = np.maximum(np.abs(mean) - cost, 0.0)
     size = np.where(signal != 0, np.clip(kelly_fraction * edge / var, 0.0, max_abs), 0.0)
     signal = np.where(np.isfinite(p_up), signal, 0)

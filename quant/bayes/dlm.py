@@ -38,29 +38,42 @@ class DynamicRegression:
         self.C = np.eye(n_features) * C0_scale * S0
         self.n, self.S = n0, S0
 
+    # ── step-wise API (for pooled cross-sections: evolve once per period,
+    #    forecast every asset, later update with each asset's outcome) ──────
+    def evolve(self) -> None:
+        """Advance one period: coefficient uncertainty grows by the discount."""
+        self.C = self.C / self.delta
+
+    def forecast(self, x: np.ndarray):
+        """Student-t (mean, scale, dof) for features x, using current state."""
+        x = np.asarray(x, float)
+        return float(x @ self.m), float(np.sqrt(x @ self.C @ x + self.S)), float(self.n)
+
+    def update(self, x: np.ndarray, y: float) -> None:
+        """Bayesian update on one observation (no evolution)."""
+        x = np.asarray(x, float)
+        if not (np.isfinite(x).all() and np.isfinite(y)):
+            return
+        Q = x @ self.C @ x + self.S
+        e = y - x @ self.m
+        A = self.C @ x / Q
+        n_new = self.beta_v * self.n + 1.0
+        S_new = max(self.S + (self.S / n_new) * (e * e / Q - 1.0), 1e-12)
+        self.m = self.m + A * e
+        self.C = (S_new / self.S) * (self.C - np.outer(A, A) * Q)
+        self.C = 0.5 * (self.C + self.C.T)
+        self.n, self.S = n_new, S_new
+
     def run(self, X: np.ndarray, y: np.ndarray) -> DLMForecast:
+        """Sequential evolve → forecast → update over rows (one observation per period)."""
         X, y = np.asarray(X, float), np.asarray(y, float)
         T = len(y)
         mean, scale, dof = np.full(T, np.nan), np.full(T, np.nan), np.full(T, np.nan)
         coef = np.full((T, self.p), np.nan)
         for t in range(T):
-            R = self.C / self.delta
-            x = X[t]
-            if np.isfinite(x).all():
-                f = x @ self.m
-                Q = x @ R @ x + self.S
-                mean[t], scale[t], dof[t] = f, np.sqrt(Q), self.n
-            if np.isfinite(x).all() and np.isfinite(y[t]):
-                e = y[t] - f
-                A = R @ x / Q
-                n_new = self.beta_v * self.n + 1.0
-                S_new = self.S + (self.S / n_new) * (e * e / Q - 1.0)
-                S_new = max(S_new, 1e-12)
-                self.m = self.m + A * e
-                self.C = (S_new / self.S) * (R - np.outer(A, A) * Q)
-                self.C = 0.5 * (self.C + self.C.T)        # keep symmetric
-                self.n, self.S = n_new, S_new
-            else:
-                self.C = R                                # time passes, uncertainty grows
+            self.evolve()
+            if np.isfinite(X[t]).all():
+                mean[t], scale[t], dof[t] = self.forecast(X[t])
+                self.update(X[t], y[t])
             coef[t] = self.m
         return DLMForecast(mean, scale, dof, coef)

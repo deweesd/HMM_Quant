@@ -22,7 +22,7 @@ def _daily_decisions(signal: pd.DataFrame, hour: int = 23, weekly: bool = False)
     """Keep the value only at the decision bar (daily, or Sundays if weekly), then carry it forward."""
     keep = signal.index.hour == hour
     if weekly:
-        keep = keep & (signal.index.dayofweek == 6)
+        keep = keep & (signal.index.day_of_week == 6)
     return signal.where(pd.Series(keep, index=signal.index), np.nan).ffill()
 
 
