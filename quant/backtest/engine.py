@@ -1,7 +1,7 @@
 """
 quant/backtest/engine.py
 ────────────────────────
-Hourly long/short portfolio backtester.
+Long/short portfolio backtester (any bar spacing: hourly crypto, daily multi-asset).
 
 Timing (the no-look-ahead contract)
 ───────────────────────────────────
@@ -19,6 +19,8 @@ Accounting per bar i
                          (σ_i = trailing hourly return std known at the decision)
   3. Hold through bar:   bar P&L  = Σ q_new · (close_i − open_i)
   4. Funding:            funding  = Σ q_new · close_i · rate_i   (longs pay rate > 0)
+     Financing (optional): interest on borrowed cash (net long notional above
+     equity) at `cash_rate_i` per bar, plus a short-borrow fee on short notional.
   2b. Path-dependent risk (optional): the drawdown brake scales targets by
      the account's drawdown at the previous close; the circuit breaker
      flattens and stays flat for a cooldown after a fast loss.
@@ -26,14 +28,14 @@ Accounting per bar i
      longs, high for shorts) vs maintenance margin on gross notional. If
      breached, everything is closed at those prices and trading stops.
 
-  equity_i − equity_{i−1} = gap + bar P&L − fee − slippage − funding  (exactly)
+  equity_i − equity_{i−1} = gap + bar P&L − fee − slippage − funding − financing  (exactly)
 
 Funding before an asset's first observed print uses `assumed_funding_per_hour`;
 the result reports what share of funding cost was assumed.
 """
 
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Dict, Optional, Union
 
 import numpy as np
 import pandas as pd
@@ -42,7 +44,7 @@ import pandas as pd
 @dataclass
 class BacktestConfig:
     initial_equity: float = 100_000.0
-    fee_bps: float = 5.0                       # taker fee per side
+    fee_bps: Union[float, Dict[str, float]] = 5.0   # taker fee per side; dict = per asset (key "default" as fallback)
     slippage_k: float = 0.1                    # slippage = k × hourly σ × notional
     max_gross: float = 2.0                     # Σ|w| cap (gross leverage)
     maintenance_margin: float = 0.05           # of gross notional
@@ -60,6 +62,11 @@ class BacktestConfig:
     cb_loss: Optional[float] = None
     cb_window: int = 24
     cb_cooldown: int = 72
+    # Financing (both default off): short-borrow fee per bar on short notional
+    # (float or per-asset dict), and a spread over `cash_rate` charged on
+    # borrowed cash.
+    short_fee_per_bar: Union[float, Dict[str, float]] = 0.0
+    borrow_spread_per_bar: float = 0.0
 
 
 @dataclass
@@ -82,13 +89,23 @@ def _align(panel: dict, weights: pd.DataFrame):
     return idx, cols, get("open"), get("high"), get("low"), get("close")
 
 
+def _per_asset(value, cols, default=0.0) -> np.ndarray:
+    if isinstance(value, dict):
+        fallback = value.get("default", default)
+        return np.array([float(value.get(c, fallback)) for c in cols])
+    return np.full(len(cols), float(value))
+
+
 def run_backtest(panel: dict, weights: pd.DataFrame, funding: Optional[pd.DataFrame] = None,
-                 config: Optional[BacktestConfig] = None) -> BacktestResult:
+                 config: Optional[BacktestConfig] = None,
+                 cash_rate: Optional[pd.Series] = None) -> BacktestResult:
     """
     panel   — {"open","high","low","close"}: wide frames (hourly index × asset).
     weights — target weights by decision time (same index/columns convention).
               NaN = 0. Rows are executed at the following bar's open.
     funding — hourly funding rate per asset (rate per hour); NaN → assumed rate.
+    cash_rate — interest rate per bar on borrowed cash (e.g. T-bill / periods
+              per year); with borrow_spread_per_bar. None → 0.
     """
     cfg = config or BacktestConfig()
     idx, cols, O, Hh, L, C = _align(panel, weights)
@@ -109,7 +126,10 @@ def run_backtest(panel: dict, weights: pd.DataFrame, funding: Optional[pd.DataFr
     f_is_obs = ~np.isnan(f_obs)
     f = np.where(f_is_obs, f_obs, cfg.assumed_funding_per_hour)
 
-    fee_rate = cfg.fee_bps / 1e4
+    fee_rate = _per_asset(cfg.fee_bps, cols, 5.0) / 1e4
+    short_fee = _per_asset(cfg.short_fee_per_bar, cols)
+    cr = (cash_rate.reindex(idx).ffill().fillna(0.0).to_numpy(dtype="float64")
+          if cash_rate is not None else np.zeros(n)) + cfg.borrow_spread_per_bar
     q = np.zeros(m)
     equity = cfg.initial_equity
     prev_mark = np.full(m, np.nan)
@@ -117,7 +137,7 @@ def run_backtest(panel: dict, weights: pd.DataFrame, funding: Optional[pd.DataFr
     eq_out = np.empty(n)
     w_out = np.zeros((n, m))
     q_out = np.zeros((n, m))
-    led = np.zeros((n, 6))           # gap, bar, fee, slippage, funding, risk_scale
+    led = np.zeros((n, 7))           # gap, bar, fee, slippage, funding, risk_scale, financing
     peak = equity
     flat_until = -1
     cb_trips = 0
@@ -187,9 +207,13 @@ def run_backtest(panel: dict, weights: pd.DataFrame, funding: Optional[pd.DataFr
         fund_v = np.where(np.isnan(fund_v), 0.0, fund_v)
         fund = fund_v.sum()
         held = q != 0
+        notional_i = np.where(np.isnan(close_i), 0.0, q * close_i)
+        borrowed = max(notional_i[notional_i > 0].sum() - equity, 0.0)  # longs beyond own capital
+        fin = borrowed * cr[i] + (np.abs(notional_i[notional_i < 0]) * short_fee[notional_i < 0]).sum()
+        fund_total_bar = fund + fin
         funding_total += np.abs(fund_v[held]).sum()
         funding_assumed += np.abs(fund_v[held & ~f_is_obs[i]]).sum()
-        equity += bar - fund
+        equity += bar - fund_total_bar
 
         # 5. liquidation at the bar's adverse extreme
         if liquidated_at is None and np.any(held):
@@ -218,11 +242,13 @@ def run_backtest(panel: dict, weights: pd.DataFrame, funding: Optional[pd.DataFr
         eq_out[i] = equity
         q_out[i] = q
         led[i, :5] = (gap, bar, fee, slip, fund)
+        led[i, 6] = fin
         if i == 0:
             led[i, 5] = 1.0             # nothing to scale before the first decision
 
-    ledger = pd.DataFrame(led, index=idx, columns=["gap_pnl", "bar_pnl", "fees", "slippage", "funding", "risk_scale"])
-    ledger["net"] = ledger["gap_pnl"] + ledger["bar_pnl"] - ledger["fees"] - ledger["slippage"] - ledger["funding"]
+    ledger = pd.DataFrame(led, index=idx, columns=["gap_pnl", "bar_pnl", "fees", "slippage", "funding", "risk_scale", "financing"])
+    ledger["net"] = (ledger["gap_pnl"] + ledger["bar_pnl"] - ledger["fees"] - ledger["slippage"]
+                     - ledger["funding"] - ledger["financing"])
     trades_df = pd.DataFrame(trades, columns=["time", "asset", "units", "price", "notional", "fee", "slippage"])
 
     return BacktestResult(

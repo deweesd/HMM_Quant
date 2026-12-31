@@ -63,7 +63,7 @@ def make_folds(index: pd.DatetimeIndex, train: str = "365D", test: str = "90D",
 def walk_forward(strategy: Strategy, panel: dict, funding: Optional[pd.DataFrame] = None,
                  train: str = "365D", test: str = "90D", embargo: str = "24h",
                  expanding: bool = False, config: Optional[BacktestConfig] = None,
-                 n_trials: int = 1) -> WalkForwardResult:
+                 n_trials: int = 1, cash_rate: Optional[pd.Series] = None) -> WalkForwardResult:
     idx = panel["close"].index
     folds = make_folds(idx, train, test, embargo, expanding)
     if not folds:
@@ -81,7 +81,7 @@ def walk_forward(strategy: Strategy, panel: dict, funding: Optional[pd.DataFrame
         pieces.append(w[(w.index >= f.test_start) & (w.index < f.test_end)])
 
     weights = pd.concat(pieces).reindex(index=idx, columns=panel["close"].columns).fillna(0.0)
-    bt = run_backtest(panel, weights, funding, config)
+    bt = run_backtest(panel, weights, funding, config, cash_rate=cash_rate)
 
     oos_start = folds[0].test_start
     oos = bt.equity[bt.equity.index >= oos_start]

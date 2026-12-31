@@ -11,6 +11,9 @@ result forward, so they never see beyond the decision time.
 Daily returns are built from the close of the 23:00 bar (the UTC day close).
 A risk estimate at decision day D uses returns through D only.
 
+Daily-bar panels (multi-asset): pass hour=None — every row is then a decision
+row and returns are plain bar-to-bar — and periods_per_year=252.
+
 Overlays
 ────────
   SmoothWeights          EMA of target weights — cuts turnover from noisy signals
@@ -30,18 +33,19 @@ import pandas as pd
 DAYS_PER_YEAR = 365.0
 
 
-def daily_returns(panel: dict, hour: int = 23) -> pd.DataFrame:
-    """Close-to-close daily returns at the UTC day close (causal: known at that bar's close)."""
+def daily_returns(panel: dict, hour: Optional[int] = 23) -> pd.DataFrame:
+    """Close-to-close daily returns at the UTC day close (causal: known at that bar's close).
+    hour=None: the panel is already daily; every row counts."""
     c = panel["close"].ffill()
-    d = c[c.index.hour == hour]
+    d = c if hour is None else c[c.index.hour == hour]
     return d.pct_change(fill_method=None)
 
 
-def _decision_rows(weights: pd.DataFrame, hour: int = 23) -> pd.Index:
-    return weights.index[weights.index.hour == hour]
+def _decision_rows(weights: pd.DataFrame, hour: Optional[int] = 23) -> pd.Index:
+    return weights.index if hour is None else weights.index[weights.index.hour == hour]
 
 
-def _apply_at_decisions(weights: pd.DataFrame, fn, hour: int = 23) -> pd.DataFrame:
+def _apply_at_decisions(weights: pd.DataFrame, fn, hour: Optional[int] = 23) -> pd.DataFrame:
     """Run fn(t, w_row) at each decision bar; carry results forward hourly."""
     rows = _decision_rows(weights, hour)
     out = pd.DataFrame(np.nan, index=weights.index, columns=weights.columns)
@@ -58,7 +62,7 @@ def _apply_at_decisions(weights: pd.DataFrame, fn, hour: int = 23) -> pd.DataFra
 class SmoothWeights:
     """Exponential smoothing of decision-time weights (halflife in decisions)."""
     halflife: float = 3.0
-    hour: int = 23
+    hour: Optional[int] = 23
 
     def __call__(self, weights: pd.DataFrame, panel: dict) -> pd.DataFrame:
         rows = _decision_rows(weights, self.hour)
@@ -79,7 +83,8 @@ class PortfolioVolTarget:
     halflife_days: float = 30.0
     max_scale: float = 3.0
     min_history: int = 30
-    hour: int = 23
+    hour: Optional[int] = 23
+    periods_per_year: float = DAYS_PER_YEAR
 
     def __call__(self, weights: pd.DataFrame, panel: dict) -> pd.DataFrame:
         r = daily_returns(panel, self.hour).reindex(columns=weights.columns)
@@ -110,7 +115,7 @@ class PortfolioVolTarget:
                 live = np.abs(wv) > 0
                 if not live.any():
                     return w * 0.0
-            vol = float(np.sqrt(max(wv @ Sig @ wv, 0.0) * DAYS_PER_YEAR))
+            vol = float(np.sqrt(max(wv @ Sig @ wv, 0.0) * self.periods_per_year))
             if vol <= 0:
                 return pd.Series(wv, index=w.index)
             return pd.Series(wv * min(self.target / vol, self.max_scale), index=w.index)
@@ -144,7 +149,7 @@ class ExpectedShortfallLimit:
     level: float = 0.975
     window_days: int = 365
     min_days: int = 60
-    hour: int = 23
+    hour: Optional[int] = 23
 
     def __call__(self, weights: pd.DataFrame, panel: dict) -> pd.DataFrame:
         r = daily_returns(panel, self.hour).reindex(columns=weights.columns)
