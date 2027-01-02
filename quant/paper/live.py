@@ -53,10 +53,11 @@ def _sgn(side: str) -> int:
 
 class PaperTrader:
     def __init__(self, broker: Broker, ledger: Ledger, market: MarketData,
-                 strategy_factory: Callable = make_strategy, rules=RULES, schedule=SCHEDULE):
+                 strategy_factory: Callable = make_strategy, rules=RULES, schedule=SCHEDULE, dry_run: bool = False):
         if not getattr(broker, "is_paper", False):
             raise NotPaperError("PaperTrader only runs against a paper broker")
         self.b, self.L, self.m = broker, ledger, market
+        self.dry_run = dry_run                 # compute + log everything, send no orders, no stop rules
         self.strategy_factory, self.rules, self.s = strategy_factory, rules, schedule
         self.now: Optional[datetime] = None
 
@@ -187,6 +188,11 @@ class PaperTrader:
                                **self._order_fields(o)})
 
     def _submit(self, cid: str, session: date, asset: str, side: str, qty: float, tif: str):
+        if self.dry_run:
+            self.L.save_order({"client_order_id": cid, "session_date": session, "asset": asset, "side": side,
+                               "qty": float(qty), "tif": tif, "submitted_at": self.now, "status": "dry_run",
+                               "filled_qty": 0.0})
+            return None
         existing = self.b.order(cid)                     # crashed after submit, before saving?
         o = existing or self.b.submit(cid, asset, side, qty, tif)
         self._record(o, session)
@@ -284,7 +290,7 @@ class PaperTrader:
         shadow = pd.Series(eqdf["shadow_equity"].to_numpy(dtype=float), index=eqdf["session_date"])
         od = self.L.orders()
         total_cost = float(pd.to_numeric(od["cost"], errors="coerce").fillna(0).sum()) if len(od) else 0.0
-        breaches = R.evaluate(marks, shadow, start_eq, total_cost, self.rules)
+        breaches = [] if self.dry_run else R.evaluate(marks, shadow, start_eq, total_cost, self.rules)
         self._warn_episodes(breaches, d.date)
         for lvl, code, msg in breaches:
             if lvl == "halt":
@@ -406,7 +412,7 @@ class PaperTrader:
         return "done"
 
     def _etf_fallback(self, d: Session, n: Session):
-        if self.L.status not in ("active", "killed"):
+        if self.dry_run or self.L.status not in ("active", "killed"):
             return "skipped"
         fell = []
         for r in self._planned(d.date, crypto=False):

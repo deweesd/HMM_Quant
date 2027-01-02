@@ -6,6 +6,7 @@ quant/paper/run.py
     python -m quant.paper.run status            # state, last run, recent equity and alerts
     python -m quant.paper.run resume --note "…" # clear a HALT after checking it by hand
     python -m quant.paper.run bootstrap-data    # one-off full data backfill into QUANT_DATA_DIR
+    python -m quant.paper.run reset --confirm   # wipe the ledger after the dry run (refused if real orders exist)
 
   Database roles (run with the Postgres admin URL in DATABASE_URL):
     python -m quant.paper.run db-init           # tables + the dashboard's read-only role
@@ -13,7 +14,7 @@ quant/paper/run.py
     python -m quant.paper.run revoke-device NAME
 
 Environment: ALPACA_API_KEY_ID, ALPACA_API_SECRET_KEY (paper keys, "PK…"),
-DATABASE_URL, QUANT_DATA_DIR.
+DATABASE_URL, QUANT_DATA_DIR, PAPER_DRY_RUN=1 for the dry-run week.
 """
 
 import argparse
@@ -36,9 +37,11 @@ def _trader():
     from quant.paper.ledger import Ledger
     from quant.paper.live import PaperTrader
     from quant.paper.market import StoreMarketData
+    import os
     led = Ledger()
     led.create_all()
-    return PaperTrader(AlpacaBroker.from_env(), led, StoreMarketData()), led
+    dry = os.environ.get("PAPER_DRY_RUN", "0").strip().lower() in ("1", "true", "yes")
+    return PaperTrader(AlpacaBroker.from_env(), led, StoreMarketData(), dry_run=dry), led
 
 
 def cmd_tick(_args) -> int:
@@ -94,6 +97,23 @@ def cmd_resume(args) -> int:
     trader, _ = _trader()
     trader.resume(args.note)
     print("resumed")
+    return 0
+
+
+def cmd_reset(args) -> int:
+    from quant.paper.ledger import Ledger, meta
+    led = Ledger()
+    led.create_all()
+    o = led.orders()
+    real = o[o["status"] != "dry_run"] if len(o) else o
+    if len(real):
+        raise SystemExit(f"Refusing: {len(real)} real (non-dry-run) orders exist. The live ledger is never wiped.")
+    if not args.confirm:
+        raise SystemExit("Add --confirm to wipe the dry-run ledger.")
+    with led.engine.begin() as c:
+        for t in reversed(meta.sorted_tables):
+            c.execute(t.delete())
+    print("Ledger wiped. Set PAPER_DRY_RUN=0; the next mark starts paper trading.")
     return 0
 
 
@@ -185,6 +205,9 @@ def main(argv=None) -> int:
     for name, fn in (("tick", cmd_tick), ("smoke", cmd_smoke), ("status", cmd_status),
                      ("bootstrap-data", cmd_bootstrap), ("db-init", cmd_db_init)):
         sub.add_parser(name).set_defaults(fn=fn)
+    z = sub.add_parser("reset")
+    z.add_argument("--confirm", action="store_true")
+    z.set_defaults(fn=cmd_reset)
     r = sub.add_parser("resume")
     r.add_argument("--note", required=True)
     r.set_defaults(fn=cmd_resume)

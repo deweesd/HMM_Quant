@@ -34,8 +34,13 @@ Status as of 2027-01-01. Research happens on the branch `phase0/foundation`, whi
 
 ## Next
 1. ~~One-shot holdout of M3~~. Done 2027-01-01: PASS.
-2. **Paper trading** (next) on Railway: daily data refresh, ledger, drift check against the backtest,
-   a dashboard tab and kill rules. Alpaca paper trading covers both the ETFs and the crypto.
+2. **Paper trading: built, not yet deployed** (`quant/paper/`). It runs as a Railway cron service from
+   `phase0/foundation` with a Postgres ledger and an Alpaca paper account ($100k). Stop rules are
+   pre-registered in [docs/PAPER_TRADING_RULES.md](docs/PAPER_TRADING_RULES.md), with amendment 1
+   (crypto is cash-funded; the rules compare against a *feasible* shadow). Setup, dry run and go-live are in
+   [docs/PAPER_TRADING_OPS.md](docs/PAPER_TRADING_OPS.md). The `?tab=paper` dashboard tab (password,
+   no nav link) ships only when merged to `main`. Alerts stay private: a local watcher per device
+   (`tools/alerts_watch/`), never shown on the dashboard.
 3. **Sizing decision.** M3 runs at about 6% vol against its 10% budget. Scaling it up is a new strategy and must be
    pre-registered before testing.
 4. **Later:** a Bayesian changepoint risk overlay, an allocation layer across sleeves
@@ -47,5 +52,8 @@ Status as of 2027-01-01. Research happens on the branch `phase0/foundation`, whi
   Every new variant adds to it.
 - **Pushing to `main` redeploys btgtraders.com.** Confirm before pushing. The Docker image uses Python 3.12
   and port 8501, and runs as root.
-- **Tests:** `pytest -q` (242 pass). Set `QUANT_DATA_DIR` to point at the local data store.
+- **Tests:** `pytest -q` (282 pass). Set `QUANT_DATA_DIR` to point at the local data store
+  (locally `C:/Users/maxde/quant_data`; use the venv `C:\Users\maxde\venvs\forecast_tool`).
+- **Paper-trading rules** change only through a dated, pre-registered amendment. Never tighten or loosen
+  them after seeing paper data without one.
 - **Never commit** secrets, `.xlsx` files or `.claude/`.

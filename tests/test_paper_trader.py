@@ -65,7 +65,7 @@ class FakeMarket:
 
 
 class Harness:
-    def __init__(self, n_live=LIVE, **bk):
+    def __init__(self, n_live=LIVE, dry_run=False, **bk):
         days = list(pd.bdate_range("2025-06-02", periods=HIST + n_live).date)
         self.days = days
         self.panel, self.cash = _panel(days)
@@ -75,7 +75,7 @@ class Harness:
         eng = sa.create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
         self.ledger = Ledger(engine=eng)
         self.ledger.create_all()
-        self.trader = PaperTrader(self.broker, self.ledger, self.market)
+        self.trader = PaperTrader(self.broker, self.ledger, self.market, dry_run=dry_run)
         self.k = HIST - 1                  # index of the first session the trader marks
 
     def tick(self, t):
@@ -323,3 +323,16 @@ def test_alpaca_refuses_live_key():
         AlpacaBroker("AKLIVEKEY123", "secret")
     with pytest.raises(NotPaperError):
         AlpacaBroker("", "secret")
+
+
+def test_dry_run_sends_nothing_and_never_kills():
+    h = Harness(n_live=10, dry_run=True)
+    h.start()
+    for _ in range(8):
+        h.session()
+    assert h.broker.orders == {}                                 # nothing reached the broker
+    o = h.ledger.orders()
+    assert len(o) > 0 and set(o["status"]) == {"dry_run"}
+    assert h.ledger.status == "active"
+    assert not set(h.ledger.alerts()["level"]) & {"halt", "kill"}
+    assert h.ledger.equity()["shadow_equity"].notna().all()
