@@ -1,6 +1,6 @@
-# cryptoforecasttool
+# forecasttool
 
-Systematic crypto forecasting and trading research tool. The live dashboard (v1) runs the original HMM regime model; the `quant/` package is the v2 research foundation (point-in-time data, long/short backtester, risk stack, walk-forward validation). See `docs/PHASE0_DESIGN.md`.
+Systematic forecasting and trading research tool. The live dashboard (v1) runs the original HMM regime model; the `quant/` package is the v2 research foundation (point-in-time data, long/short backtester, risk stack, walk-forward validation). See `docs/PHASE0_DESIGN.md`.
 
 Detects latent market regimes in hourly BTC, ETH, SOL, and ADA data using a 6-state GaussianHMM, then generates trade signals when 8 of 10 technical confirmation signals align with a Bull regime. Includes a live dashboard with regime detection, signal display, and backtesting.
 
