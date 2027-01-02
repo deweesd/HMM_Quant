@@ -1,0 +1,3 @@
+# Local-only alerts watcher (not part of the server image).
+psycopg[binary]==3.3.11
+keyring==25.7.0
