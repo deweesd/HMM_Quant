@@ -35,7 +35,7 @@ the result reports what share of funding cost was assumed.
 """
 
 from dataclasses import dataclass, field
-from typing import Dict, Optional, Union
+from typing import Dict, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -80,6 +80,38 @@ class BacktestResult:
     assumed_funding_share: float = 0.0
     circuit_breaker_trips: int = 0
     config: BacktestConfig = field(default_factory=BacktestConfig)
+
+
+def risk_scale(cfg: BacktestConfig, i: int, prev_eq: float, peak: float,
+               ref_eq: Optional[float], flat_until: int) -> Tuple[float, int, bool]:
+    """
+    Position scale for the trade at bar i, from equity known at bar i−1's close.
+    Shared by the backtest loop and the live paper trader so both brake identically.
+
+    prev_eq  — equity at bar i−1's close; peak — max equity through i−1 (incl. initial)
+    ref_eq   — equity at bar i−1−cb_window, or None while i ≤ cb_window
+    Returns (scale, flat_until, circuit_breaker_tripped_now).
+    """
+    scale = 1.0
+    if cfg.dd_brake_start is not None and peak > 0:
+        dd = 1.0 - prev_eq / peak
+        if dd > cfg.dd_brake_start:
+            frac = min(1.0, (dd - cfg.dd_brake_start) / max(cfg.dd_brake_full - cfg.dd_brake_start, 1e-9))
+            scale = 1.0 - frac * (1.0 - cfg.dd_brake_floor)
+    tripped = False
+    if cfg.cb_loss is not None:
+        if i > flat_until and ref_eq is not None:
+            if ref_eq > 0 and prev_eq / ref_eq - 1.0 < -cfg.cb_loss:
+                flat_until = i + cfg.cb_cooldown
+                tripped = True
+        if i <= flat_until:
+            scale = 0.0
+    return scale, flat_until, tripped
+
+
+def band_hold(target: np.ndarray, current_w: np.ndarray, band: float) -> np.ndarray:
+    """Assets whose trade the rebalance band skips: |Δw| < band, except exits to exactly flat."""
+    return (np.abs(target - current_w) < band) & (target != 0)
 
 
 def _align(panel: dict, weights: pd.DataFrame):
@@ -156,22 +188,11 @@ def run_backtest(panel: dict, weights: pd.DataFrame, funding: Optional[pd.DataFr
         fee = slip = 0.0
         if liquidated_at is None and i > 0:
             target = w_dec[i - 1].copy()
-            scale = 1.0
             prev_eq = eq_out[i - 1]
             peak = max(peak, prev_eq)
-            if cfg.dd_brake_start is not None and peak > 0:
-                dd = 1.0 - prev_eq / peak
-                if dd > cfg.dd_brake_start:
-                    frac = min(1.0, (dd - cfg.dd_brake_start) / max(cfg.dd_brake_full - cfg.dd_brake_start, 1e-9))
-                    scale = 1.0 - frac * (1.0 - cfg.dd_brake_floor)
-            if cfg.cb_loss is not None:
-                if i > flat_until and i > cfg.cb_window:
-                    ref = eq_out[i - 1 - cfg.cb_window]
-                    if ref > 0 and prev_eq / ref - 1.0 < -cfg.cb_loss:
-                        flat_until = i + cfg.cb_cooldown
-                        cb_trips += 1
-                if i <= flat_until:
-                    scale = 0.0
+            ref = eq_out[i - 1 - cfg.cb_window] if i > cfg.cb_window else None
+            scale, flat_until, tripped = risk_scale(cfg, i, prev_eq, peak, ref, flat_until)
+            cb_trips += tripped
             target *= scale
             led[i, 5] = scale
             tradable = ~np.isnan(o[i])
@@ -182,10 +203,7 @@ def run_backtest(panel: dict, weights: pd.DataFrame, funding: Optional[pd.DataFr
             px = np.where(tradable, o[i], 1.0)
             q_target = np.where(tradable, target * equity / px, q)
             if cfg.rebalance_band > 0 and equity:
-                current_w = q * px / equity
-                small = np.abs(target - current_w) < cfg.rebalance_band
-                # exits to exactly flat always go through
-                q_target = np.where(small & (target != 0), q, q_target)
+                q_target = np.where(band_hold(target, q * px / equity, cfg.rebalance_band), q, q_target)
             dq = q_target - q
             notional = np.abs(dq) * np.where(tradable, o[i], 0.0)
             fee_v = fee_rate * notional
