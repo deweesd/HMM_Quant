@@ -12,6 +12,8 @@ Status as of 2027-01-01. Research happens on the branch `phase0/foundation`, whi
 - Development out-of-sample, 2006–24, after all costs: Sharpe 0.78, CAGR 4.6%, max drawdown −12.3%.
   It made +10.5% in the GFC and −0.4% in 2022. It passed all four pre-registered criteria,
   but only by a thin margin ([docs/MULTIASSET_RESULTS.md](docs/MULTIASSET_RESULTS.md)).
+- **The one-shot holdout (2025–26) passed**: Sharpe 0.81, CAGR 4.6%, max drawdown −5.0%, against −18.8% for SPY
+  ([docs/MULTIASSET_HOLDOUT.md](docs/MULTIASSET_HOLDOUT.md)). The 2025–26 span is now spent for M3.
 - Expectations: this strategy preserves capital and compounds slowly. It will not make 5–15% a month.
 
 ## Done
@@ -28,12 +30,11 @@ Status as of 2027-01-01. Research happens on the branch `phase0/foundation`, whi
   - Crypto trend-following: failed its 2025–26 holdout (Sharpe 0.49) ([docs/OOS_RESULTS.md](docs/OOS_RESULTS.md)).
   - Risk stack: passed the 2017–18 stress test ([docs/RESULTS_2017_2018.md](docs/RESULTS_2017_2018.md)).
   - Crypto market-neutral core: neutral, but no edge ([docs/CORE_STUDY.md](docs/CORE_STUDY.md)).
-  - Multi-asset hybrid: M3 passed ([docs/THESIS_MULTIASSET.md](docs/THESIS_MULTIASSET.md)).
+  - Multi-asset hybrid: M3 passed development and the holdout ([docs/THESIS_MULTIASSET.md](docs/THESIS_MULTIASSET.md)).
 
 ## Next
-1. **One-shot holdout of M3**, from 2025-01-01 to present, exactly as frozen. This needs the user's go-ahead.
-   It can be run only once.
-2. If it passes, **paper trading** on Railway: daily data refresh, ledger, drift check against the backtest,
+1. ~~One-shot holdout of M3~~. Done 2027-01-01: PASS.
+2. **Paper trading** (next) on Railway: daily data refresh, ledger, drift check against the backtest,
    a dashboard tab and kill rules. Alpaca paper trading covers both the ETFs and the crypto.
 3. **Sizing decision.** M3 runs at about 6% vol against its 10% budget. Scaling it up is a new strategy and must be
    pre-registered before testing.

@@ -58,7 +58,7 @@ def main() -> int:
 
     with pd.option_context("display.width", 200, "display.float_format", "{:,.2f}".format):
         print(f"HOLDOUT {HOLDOUT_START:%Y-%m-%d} → {last:%Y-%m-%d}  ({(curves['SPY buy&hold'].size - 1)} trading days)\n")
-        print(pd.DataFrame(rows).T)
+        print(pd.DataFrame(rows).T.to_string())
         print("\nCriteria:")
         for k, ok in checks.items():
             print(f"  {'✓' if ok else '✗'} {k}")
