@@ -336,3 +336,53 @@ def test_dry_run_sends_nothing_and_never_kills():
     assert h.ledger.status == "active"
     assert not set(h.ledger.alerts()["level"]) & {"halt", "kill"}
     assert h.ledger.equity()["shadow_equity"].notna().all()
+
+
+def test_flat_crypto_with_zero_target_needs_no_price():
+    """Crypto flat and staying flat is a no-op: no price lookup (pre-2017 replay had no BTC price;
+    live, a flaky price call on a no-op must not count toward a step_failed halt)."""
+    h = _short_run(2)
+    for a in ("BTC", "ETH"):                                   # sell any crypto, then force zero targets
+        h.broker.pos.pop(a, None)
+    t = h.ledger.targets()
+    d = max(pd.to_datetime(t["session_date"]).dt.date)
+    rows = [{**r, "target_w": 0.0, "hold": False} if r["asset"] in ("BTC", "ETH") else r
+            for r in h.ledger.targets(d).to_dict("records")]
+    h.ledger.save_targets(d, [{k: v for k, v in r.items() if k != "session_date"} for r in rows])
+    real = h.broker.latest_price
+    h.broker.latest_price = lambda a: (_ for _ in ()).throw(AssertionError(f"price asked for {a}")) \
+        if a in ("BTC", "ETH") else real(a)
+    n = h.sessions[h.k + 1]
+    assert h.trader._crypto_submit(h.sessions[h.k], n) == "done"
+    assert not h.ledger.orders(n.date)["asset"].isin(["BTC", "ETH"]).any() if len(h.ledger.orders(n.date)) else True
+
+
+def _crypto_case(target_w, close_w, live_move):
+    """Book: cash + BTC only. BTC is `close_w` of equity at the close; at 10:00 it has moved by `live_move`."""
+    h = _short_run(2)
+    d, n = h.sessions[h.k], h.sessions[h.k + 1]
+    px = 50_000.0
+    h.broker.pos = {"BTC": close_w * 100_000.0 / px}
+    h.broker.cash = 100_000.0 * (1 - close_w)
+    rows = []
+    for r in h.ledger.targets(d.date).to_dict("records"):
+        r = {k: v for k, v in r.items() if k != "session_date"}
+        if r["asset"] == "BTC":
+            r.update(target_w=target_w, current_w=close_w, hold=abs(target_w - close_w) < 0.02)
+        elif r["asset"] == "ETH":
+            r.update(target_w=0.0, current_w=0.0, hold=False)
+        rows.append(r)
+    h.ledger.save_targets(d.date, rows)
+    h.broker.prices = {**h.broker.prices, "BTC": px * (1 + live_move)}
+    assert h.trader._crypto_submit(d, n) == "done"
+    o = h.ledger.orders(n.date)
+    return o[o["asset"] == "BTC"] if len(o) else o
+
+
+def test_crypto_band_decided_at_trade_price_not_stale_close():
+    # in band at the close (5.0% vs target 4.0%), out of band after a +30% move by 10:00 → must trade
+    o = _crypto_case(target_w=0.04, close_w=0.05, live_move=0.30)
+    assert len(o) == 1 and o["side"].iloc[0] == "sell"
+    # out of band at the close (6.5% vs 4.0%), back inside after a −30% move by 10:00 → must hold
+    o = _crypto_case(target_w=0.04, close_w=0.065, live_move=-0.30)
+    assert len(o) == 0

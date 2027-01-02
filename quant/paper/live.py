@@ -439,15 +439,25 @@ class PaperTrader:
     def _crypto_submit(self, d: Session, n: Session):
         if self.L.status not in ("active", "killed"):
             return "skipped"
-        rows = [r for r in self._planned(d.date, crypto=True) if not r["hold"]]
+        pos = self.b.positions()
+        rows = [r for r in self._planned(d.date, crypto=True)              # flat and staying flat: no-op,
+                if r["target_w"] != 0 or abs(pos.get(r["asset"], 0.0)) > 0]  # and no price call
         if not rows:
             return "done"
         acct = self.b.account()
-        pos = self.b.positions()
+        band = engine_config().rebalance_band
+        live = []
+        for r in rows:
+            # The rebalance band is decided HERE, at the trade price, as the engine decides it at the open
+            # (crypto's open = 10:00 ET). The plan's close-based `hold` is 18 h stale for crypto.
+            price = self.b.latest_price(r["asset"])
+            cur = pos.get(r["asset"], 0.0) * price / acct.equity if acct.equity else 0.0
+            if r["target_w"] != 0 and abs(r["target_w"] - cur) < band:
+                continue
+            live.append((r, price, cur))
         bp = acct.non_marginable_buying_power * 0.99
-        for r in sorted(rows, key=lambda r: r["target_w"] - r["current_w"]):     # sells first
+        for r, price, cur in sorted(live, key=lambda x: x[0]["target_w"] - x[2]):     # sells first
             a = r["asset"]
-            price = self.b.latest_price(a)
             held = pos.get(a, 0.0)
             tq = 0.0 if r["target_w"] == 0 else r["target_w"] * acct.equity / price
             dq = tq - held
