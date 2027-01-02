@@ -1,6 +1,6 @@
-# forecast_tool
+# forecasttool
 
-A systematic trading research project. It began as a crypto regime-forecasting dashboard and is now a
+Systematic forecasting and trading research tool. It began as a crypto regime-forecasting dashboard and is now a
 pre-registered research pipeline for a **multi-asset, risk-managed trend strategy**.
 
 **Live app: [btgtraders.com](https://btgtraders.com)**: the original v1 HMM dashboard (a research artefact, not an edge).
