@@ -790,7 +790,7 @@ st.markdown("""
   <span class="btg-alpha-text">
     <strong>Work in progress.</strong> This build may contain bugs, incomplete features, or breaking changes.
     Want to contribute or follow development?
-    <a href="https://github.com/deweesd/cryptoforecasttool" target="_blank"
+    <a href="https://github.com/deweesd/forecast_tool" target="_blank"
        style="color:#FCDD09;text-decoration:none;">Branch off&nbsp;main on GitHub →</a>
   </span>
   <button class="btg-alpha-close" onclick="document.getElementById('btgAlphaBanner').style.display='none'"
@@ -1094,7 +1094,7 @@ Unlike simple rules (e.g. "RSI > 70 = overbought"), an HMM:
 > the bar that just closed rather than forecasting the next one. Measured
 > forward returns after a LONG signal are not statistically distinguishable from
 > zero, and are negative on BTC. See
-> [docs/CURRENT_STATUS_BUILD.md](https://github.com/deweesd/cryptoforecasttool/blob/main/docs/CURRENT_STATUS_BUILD.md)
+> [docs/CURRENT_STATUS_BUILD.md](https://github.com/deweesd/forecast_tool/blob/main/docs/CURRENT_STATUS_BUILD.md)
 > for the full analysis. Treat the signals here as a research artefact, not an edge.
 
 ### Implementation
