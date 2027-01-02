@@ -37,9 +37,11 @@ Status as of 2027-01-01. Research happens on the branch `phase0/foundation`, whi
 2. **Paper trading: built, not yet deployed** (`quant/paper/`). It runs as a Railway cron service from
    `phase0/foundation` with a Postgres ledger and an Alpaca paper account ($100k). Stop rules are
    pre-registered in [docs/PAPER_TRADING_RULES.md](docs/PAPER_TRADING_RULES.md), with amendment 1
-   (crypto is cash-funded; the rules compare against a *feasible* shadow). Setup, dry run and go-live are in
+   (crypto is cash-funded; the rules compare against a *feasible* shadow). Amendment 1 was verified by replaying
+   the real trader over 2018–24 against Alpaca's cash rules: tracking error 0.11%/yr, no halts
+   ([docs/PAPER_REPLAY.md](docs/PAPER_REPLAY.md); `python -m quant.paper.replay`). Setup, dry run and go-live are in
    [docs/PAPER_TRADING_OPS.md](docs/PAPER_TRADING_OPS.md). The `?tab=paper` dashboard tab (password,
-   no nav link) ships only when merged to `main`. Alerts stay private: a local watcher per device
+   no nav link) is on `main`; it shows "not configured" until the Railway variables are set. Alerts stay private: a local watcher per device
    (`tools/alerts_watch/`), never shown on the dashboard.
 3. **Sizing decision.** M3 runs at about 6% vol against its 10% budget. Scaling it up is a new strategy and must be
    pre-registered before testing.
@@ -52,7 +54,7 @@ Status as of 2027-01-01. Research happens on the branch `phase0/foundation`, whi
   Every new variant adds to it.
 - **Pushing to `main` redeploys btgtraders.com.** Confirm before pushing. The Docker image uses Python 3.12
   and port 8501, and runs as root.
-- **Tests:** `pytest -q` (282 pass). Set `QUANT_DATA_DIR` to point at the local data store
+- **Tests:** `pytest -q` (296 pass). Set `QUANT_DATA_DIR` to point at the local data store
   (locally `C:/Users/maxde/quant_data`; use the venv `C:\Users\maxde\venvs\forecast_tool`).
 - **Paper-trading rules** change only through a dated, pre-registered amendment. Never tighten or loosen
   them after seeing paper data without one.

@@ -130,3 +130,15 @@ claim that the variant is better.
 headroom over the simulated worst case. The simulation's fill noise (5 bps ETF, 15 bps crypto) and its
 lack of an Alpaca-vs-ccxt crypto price basis are assumptions, so the thresholds are not tightened after
 the fact. Any tightening after real paper data needs its own pre-registered amendment.
+
+## Verification of amendment 1 (2027-01-01, before any paper order; no rule or threshold change)
+The real trader was replayed over 2018–2024 development data against a simulator of Alpaca's cash rules
+(settlement at 0, 1 and 2 sessions) ([PAPER_REPLAY.md](PAPER_REPLAY.md)). Two execution bugs were found
+and fixed:
+- The crypto 2% band was decided at the prior close instead of at the trade price. It is now decided
+  at 10:00 ET, as the engine decides it at crypto's open.
+- A price was requested for crypto that was flat and staying flat.
+
+After the fixes, tracking error against the feasible shadow is 0.11%/yr (calibration: 0.13%), with a
+worst 63-day tracking error of 0.35%. There were no rejected crypto orders, halts or kills, and
+settlement delays capped 3–6 crypto buys in seven years.
