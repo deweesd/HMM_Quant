@@ -93,3 +93,40 @@ crypto. It is annualised over mean equity.
 Standard practice compared: drawdown kills at about 1–1.5× the historical maximum (−13% is 1.06×);
 tracking-error alarms at 2–4× expected; vol stops at about 1.2–1.5× the budget (12% vs a realised ~6%
 and a 10% target). M3's internal brakes are part of the strategy, not stop rules.
+
+## Amendment 1 (2027-01-01, before any paper order): funding crypto with cash
+**Found while testing the trader.** Alpaca checks crypto buys against settled cash (non-marginable buying
+power). The backtest lets the whole book use the margin loan, so on days when ETFs plus crypto exceed
+1× equity, the original rule ("cap crypto buys at non-marginable buying power") blocks crypto entirely.
+On development data that cap binds on 105 of the 1,887 crypto-era sessions. It would add about 0.9%/yr
+of tracking error, and its worst 12-month effect is 4.2%, enough to trip `gap_kill` by itself. The
+original calibration missed this because it modelled the constraint as "scale the whole book to 1×".
+
+**Change (implementation only; the M3 signal is untouched):**
+1. **Funding rule.** Whenever M3 targets crypto, the ETF sleeve is scaled so that ETFs + crypto ≤ 1 − 0.5%
+   of equity (`quant.paper.config.fund_crypto_from_etfs`). This is applied to the raw strategy weights
+   before the engine's brakes. ETFs alone may still use margin, up to M3's 2× cap.
+2. **Two shadows.** Stop rules compare paper against the **feasible shadow**: `run_backtest` of the frozen
+   M3 weights passed through the funding rule. The **frozen shadow** (pure M3) is recorded and reported,
+   not used by any rule. Kill rules therefore measure unexplained implementation drift, and the cost of
+   Alpaca's constraint is reported on its own.
+3. Crypto buys are still capped at the account's actual non-marginable buying power, and every cap is
+   logged (`deviation`).
+
+**Recalibration (`python -m quant.paper.calibrate`, development data only):**
+| | Before the amendment | After the amendment |
+|---|---|---|
+| Paper vs shadow tracking error, $100k | 0.38%/yr | **0.13%/yr** |
+| Worst 12-month / 3-month gap | −1.5% / −0.9% | **−0.42% / −0.42%** |
+| Funding rule vs frozen M3: TE, full dev / crypto era | | 0.48% / 0.77%/yr |
+| Funding rule vs frozen M3: drag, full dev / crypto era | | +0.09% / +0.22%/yr (Sharpe 0.80 vs 0.78) |
+| Funding rule vs frozen M3: worst 12 months | | −1.04% |
+
+The funding rule's small positive drag is noise. It was not chosen for performance (it was the only
+feasible way to hold the backtest's crypto exposure), it adds no Deflated Sharpe trial, and it is not a
+claim that the variant is better.
+
+**Thresholds are unchanged.** Measured against the feasible shadow, the rules now have roughly 3–10×
+headroom over the simulated worst case. The simulation's fill noise (5 bps ETF, 15 bps crypto) and its
+lack of an Alpaca-vs-ccxt crypto price basis are assumptions, so the thresholds are not tightened after
+the fact. Any tightening after real paper data needs its own pre-registered amendment.

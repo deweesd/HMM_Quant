@@ -24,6 +24,8 @@ from quant.multiasset.study import config, overlays
 from quant.research.metrics import drawdown
 from quant.research.walkforward import walk_forward
 from quant.risk.overlays import RiskManagedStrategy
+from quant.backtest.engine import run_backtest
+from quant.paper.config import fund_crypto_from_etfs, make_strategy
 
 DEV_END = "2025-01-01"
 A = BARS_PER_YEAR
@@ -133,7 +135,9 @@ def main():
     o = panel["open"].reindex(index=bt.weights.index, columns=bt.weights.columns)
     c = panel["close"].reindex(index=bt.weights.index, columns=bt.weights.columns).ffill()
     sel = bt.weights.index >= oos0
-    W, O, C = bt.weights[sel].to_numpy(), o[sel].to_numpy(), c[sel].to_numpy()
+    # Amendment 1: both paper and the feasible shadow trade the funded weights (crypto cash-funded).
+    W = fund_crypto_from_etfs(bt.weights[sel]).to_numpy()
+    O, C = o[sel].to_numpy(), c[sel].to_numpy()
     O = np.where(np.isnan(O), C, O)
     cols = list(bt.weights.columns)
     isc = np.array([k in CRYPTO for k in cols])
@@ -196,6 +200,24 @@ def main():
     eqs = eq.reindex(ts.index)
     print(f"  sanity: shadow-sim vs engine CAGR {100*((ts.iloc[-1]/ts.iloc[0])**(1/yrs)-1):.2f}% vs "
           f"{100*((eqs.iloc[-1]/eqs.iloc[0])**(1/yrs)-1):.2f}%")
+
+    # ---------- E. funding rule vs frozen M3 (amendment 1) ----------
+    print("\nE. Funding rule (crypto cash-funded, ETF sleeve scaled) vs frozen M3, dev OOS")
+    Wraw = make_strategy().weights(panel)
+    _, cash = load_daily_panel(end=DEV_END)
+    feas = run_backtest(panel, fund_crypto_from_etfs(Wraw), None, config(), cash_rate=cash)
+    fro = run_backtest(panel, Wraw, None, config(), cash_rate=cash)
+    fe, fr = feas.equity[feas.equity.index >= oos0], fro.equity[fro.equity.index >= oos0]
+    d = (fe.pct_change() - fr.pct_change()).dropna()
+    rel = fe / fr
+    for lab, a in (("full dev", oos0), ("crypto era", pd.Timestamp("2017-07-01", tz="UTC"))):
+        dd_, rr = d[d.index >= a], rel[rel.index >= a]
+        rf, rz = fe[fe.index >= a].pct_change().dropna(), fr[fr.index >= a].pct_change().dropna()
+        print(f"  {lab:10s} TE {100*dd_.std()*np.sqrt(A):.2f}%/yr  drag {100*dd_.mean()*A:+.2f}%/yr  "
+              f"worst 252d {100*(rr/rr.shift(252)-1).min():+.2f}%  Sharpe feasible {rf.mean()/rf.std()*np.sqrt(A):.2f} "
+              f"vs frozen {rz.mean()/rz.std()*np.sqrt(A):.2f}")
+    print(f"  (full-panel weights equal walk-forward weights out of sample; final equity {fro.equity.iloc[-1]:.2f} vs "
+          f"{bt.equity.iloc[-1]:.2f} differs only through one warm-up row before the first fold)")
 
     # ---------- D. cost sensitivity ----------
     print("\nD. Cost sensitivity (not a strategy variant: same signal, different cost model)")
