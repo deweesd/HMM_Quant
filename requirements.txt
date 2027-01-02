@@ -20,3 +20,8 @@ apscheduler==3.11.4
 ccxt==4.6.0
 pyarrow==26.0.1
 scipy==1.18.1
+
+# M3 paper trading (quant/paper/): Alpaca paper broker + Postgres ledger.
+alpaca-py==0.45.0
+sqlalchemy==2.1.10
+psycopg[binary]==3.3.11
