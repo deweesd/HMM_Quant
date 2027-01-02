@@ -17,6 +17,7 @@ Tabs (routed by the ?tab= query param)
               background, confirmation detail, scenario calculator, backtest metrics
   backtest  — Historical replay, equity curve vs Buy & Hold, trade log table
   about     — Model guide, indicator reference, data caveats, disclaimers
+  paper     — M3 paper trading (password-gated, not linked in the nav; app/paper_tab.py)
 """
 
 import sys, os
@@ -796,6 +797,13 @@ st.markdown("""
           title="Dismiss">✕</button>
 </div>
 """, unsafe_allow_html=True)
+
+# ── Private M3 paper-trading tab (?tab=paper, password-gated, no nav link) ────
+# Routed before the HMM data load so it never waits on (or triggers) the ticker pipeline.
+if _active_tab == "paper":
+    from app.paper_tab import render_paper_tab
+    render_paper_tab()
+    st.stop()
 
 # ── Load all tickers with visible progress ─────────────────────────────────────
 all_data = {}
