@@ -77,3 +77,15 @@ At most one variant goes to the holdout: the passing one with the highest Deflat
 
 **Disclosure:** BTC/ETH behaviour in 2025–26 was already seen in the crypto TSMOM holdout. The holdout
 is therefore clean for the ETFs and for this strategy, but not fully clean for the crypto price paths.
+
+## Addendum: holdout pass criteria (committed 2027-01-01, before the holdout run)
+M3 was the only variant promoted. It runs exactly as frozen in commit 92479ee. The walk-forward runs from 2005,
+and the report covers only the span from 2025-01-01 to the last close available. The holdout is about two years long, so its Sharpe ratio has a
+standard error of roughly ±0.7. The criteria are therefore built to catch a broken strategy, not to prove an edge:
+1. Sharpe ≥ 0.4.
+2. Max drawdown no worse than −15% (1.25× the development worst case).
+3. Realised vol ≤ 10% (the risk controls hold).
+4. No liquidation, and costs plus financing ≤ 2× the development rate (0.4%/yr).
+
+**PASS** (all four) → paper trading. **FAIL** → M3 does not go live. There are no re-runs and no tweaks on this span.
+SPY and 60/40 over the same span are reported for context and are not criteria.
